@@ -270,26 +270,67 @@ class MainActivity : AppCompatActivity() {
 
     private fun showSearch() {
         val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32, 32, 32, 32); setBackgroundColor(android.graphics.Color.parseColor(bgColor)) }
-        val input = EditText(this).apply { hint = "ابحث عن كلمة أو سورة..." }
+        val input = EditText(this).apply { hint = "ابحث: كلمة، سورة، أو رقم (مثال: 2:255)" }
         layout.addView(input)
+        val filterRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val filterAll = Button(this).apply { text = "الكل" }
+        val filterText = Button(this).apply { text = "نص" }
+        val filterSurah = Button(this).apply { text = "سورة" }
+        filterRow.addView(filterAll); filterRow.addView(filterText); filterRow.addView(filterSurah)
+        layout.addView(filterRow)
         val btn = Button(this).apply { text = "بحث" }
         layout.addView(btn)
         val results = TextView(this).apply { textSize = 16f; setTextColor(android.graphics.Color.parseColor(textColor)) }
         layout.addView(results)
+        var filterMode = "all"
+        filterAll.setOnClickListener { filterMode = "all"; Toast.makeText(this, "الكل", Toast.LENGTH_SHORT).show() }
+        filterText.setOnClickListener { filterMode = "text"; Toast.makeText(this, "نص", Toast.LENGTH_SHORT).show() }
+        filterSurah.setOnClickListener { filterMode = "surah"; Toast.makeText(this, "سورة", Toast.LENGTH_SHORT).show() }
         btn.setOnClickListener {
             val q = input.text.toString().trim()
             if (q.isEmpty()) return@setOnClickListener
+            val surahs = loadSurahs(dbFile)
             val db = android.database.sqlite.SQLiteDatabase.openDatabase(dbFile.path, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY)
-            val cursor = db.rawQuery("SELECT surah_id, ayah_number, text FROM ayahs WHERE text LIKE ? LIMIT 50", arrayOf("%$q%"))
             val sb = StringBuilder()
             var count = 0
-            val surahs = loadSurahs(dbFile)
-            while (cursor.moveToNext()) {
-                val sid = cursor.getInt(0); val an = cursor.getInt(1); val text = cursor.getString(2)
-                val surahName = surahs.firstOrNull { it.id == sid }?.name ?: ""
-                sb.append("$surahName — آية $an:\n$text\n\n"); count++
+            // Check if query is "surah:ayah" format
+            val colonMatch = Regex("^(\d+):(\d+)$").find(q)
+            if (colonMatch != null) {
+                val sid = colonMatch.groupValues[1].toIntOrNull()
+                val an = colonMatch.groupValues[2].toIntOrNull()
+                if (sid != null && an != null) {
+                    val cursor = db.rawQuery("SELECT text FROM ayahs WHERE surah_id=? AND ayah_number=?", arrayOf(sid.toString(), an.toString()))
+                    if (cursor.moveToFirst()) {
+                        val surahName = surahs.firstOrNull { it.id == sid }?.name ?: ""
+                        sb.append("$surahName — آية $an:\n${cursor.getString(0)}\n\n")
+                        count = 1
+                    }
+                    cursor.close()
+                }
+            } else if (filterMode == "surah" || surahs.any { it.name.contains(q) }) {
+                // Search by surah name
+                val matchingSurahs = surahs.filter { it.name.contains(q) }
+                matchingSurahs.forEach { s ->
+                    sb.append("${s.id}. ${s.name} (${s.ayahCount} آية)\n")
+                    count++
+                }
+            } else {
+                // Text search with smart normalization (remove diacritics)
+                val normalizedQ = q.replace(Regex("[ًٌٍَُِّْٰ]"), "")
+                val cursor = db.rawQuery("SELECT surah_id, ayah_number, text FROM ayahs", null)
+                while (cursor.moveToNext()) {
+                    val sid = cursor.getInt(0); val an = cursor.getInt(1); val text = cursor.getString(2)
+                    val normalizedText = text.replace(Regex("[ًٌٍَُِّْٰ]"), "")
+                    if (normalizedText.contains(normalizedQ)) {
+                        val surahName = surahs.firstOrNull { it.id == sid }?.name ?: ""
+                        sb.append("$surahName — آية $an:\n$text\n\n")
+                        count++
+                        if (count >= 50) break
+                    }
+                }
+                cursor.close()
             }
-            cursor.close(); db.close()
+            db.close()
             results.text = if (count == 0) "لا نتائج" else "نتائج ($count):\n\n$sb"
         }
         val back = Button(this).apply { text = "رجوع"; setOnClickListener { showMainMenu() } }
