@@ -3,7 +3,7 @@ name: Build Quran Al-Kamil APK
 on:
   workflow_dispatch:
   push:
-    branches: [ main, master ]
+    branches: [ main ]
 
 jobs:
   build:
@@ -18,15 +18,24 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Make gradlew executable
-        run: chmod +x ./gradlew
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
 
-      - name: Build release APK
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
+
+      - name: Build Release APK
         run: ./gradlew :app:assembleRelease --stacktrace
+
+      - name: Verify APK metadata
+        run: |
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
+          echo "APK: $APK"
+          aapt dump badging "$APK" | grep -E "package:|application-label"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: QURAN-AL-KAMIL-release-apk
+          name: quran-alkamil-v6-apk
           path: app/build/outputs/apk/release/*.apk
           retention-days: 30
