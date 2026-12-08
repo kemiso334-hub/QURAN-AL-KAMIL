@@ -18,6 +18,7 @@ class MainActivity : AppCompatActivity() {
     private var bgColor = "#F5F0E8"
     private var textColor = "#1A1A1A"
     private var accentColor = "#1B5E20"
+    private val backStack = mutableListOf<() -> Unit>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -53,6 +54,15 @@ class MainActivity : AppCompatActivity() {
         return sv
     }
 
+    override fun onBackPressed() {
+        if (backStack.isNotEmpty()) {
+            val action = backStack.removeAt(backStack.lastIndex)
+            action()
+        } else {
+            super.onBackPressed()
+        }
+    }
+
     private fun showMainMenu() {
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -84,7 +94,7 @@ class MainActivity : AppCompatActivity() {
             row1.addView(Button(this).apply {
                 text = label; textSize = 16f; setPadding(16, 16, 16, 16)
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                setOnClickListener { action() }
+                setOnClickListener { backStack.add { showMainMenu() }; action() }
             })
         }
         layout.addView(row1)
@@ -99,7 +109,7 @@ class MainActivity : AppCompatActivity() {
             row2.addView(Button(this).apply {
                 text = label; textSize = 16f; setPadding(16, 16, 16, 16)
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                setOnClickListener { action() }
+                setOnClickListener { backStack.add { showMainMenu() }; action() }
             })
         }
         layout.addView(row2)
@@ -148,6 +158,7 @@ class MainActivity : AppCompatActivity() {
                 setTextColor(android.graphics.Color.parseColor("#888888"))
             })
             card.setOnClickListener {
+                backStack.add { showSurahList() }
                 prefs.edit().putInt("last_surah", s.id).apply()
                 showSurah(s.id)
             }
@@ -307,28 +318,36 @@ class MainActivity : AppCompatActivity() {
                     }
                     cursor.close()
                 }
-            } else if (filterMode == "surah" || surahs.any { it.name.contains(q) }) {
-                // Search by surah name
-                val matchingSurahs = surahs.filter { it.name.contains(q) }
-                matchingSurahs.forEach { s ->
-                    sb.append("${s.id}. ${s.name} (${s.ayahCount} آية)\n")
-                    count++
-                }
             } else {
-                // Text search with smart normalization (remove diacritics)
-                val normalizedQ = q.replace(Regex("[ًٌٍَُِّْٰ]"), "")
-                val cursor = db.rawQuery("SELECT surah_id, ayah_number, text FROM ayahs", null)
-                while (cursor.moveToNext()) {
-                    val sid = cursor.getInt(0); val an = cursor.getInt(1); val text = cursor.getString(2)
-                    val normalizedText = text.replace(Regex("[ًٌٍَُِّْٰ]"), "")
-                    if (normalizedText.contains(normalizedQ)) {
-                        val surahName = surahs.firstOrNull { it.id == sid }?.name ?: ""
-                        sb.append("$surahName — آية $an:\n$text\n\n")
+                // Surah name search
+                if (filterMode == "all" || filterMode == "surah") {
+                    val matchingSurahs = surahs.filter { it.name.contains(q) || it.name.replace(Regex("[ًٌٍَُِّْٰ]"), "").contains(q.replace(Regex("[ًٌٍَُِّْٰ]"), "")) }
+                    matchingSurahs.forEach { s ->
+                        sb.append("${s.id}. ${s.name} (${s.ayahCount} آية)\n")
                         count++
-                        if (count >= 50) break
+                    }
+                    if (matchingSurahs.isNotEmpty() && filterMode == "surah") {
+                        // skip text search
+                    } else if (filterMode == "all") {
+                        // continue to text search below
                     }
                 }
-                cursor.close()
+                // Text search
+                if (filterMode == "all" || filterMode == "text") {
+                    val normalizedQ = q.replace(Regex("[ًٌٍَُِّْٰ]"), "")
+                    val cursor = db.rawQuery("SELECT surah_id, ayah_number, text FROM ayahs", null)
+                    while (cursor.moveToNext()) {
+                        val sid = cursor.getInt(0); val an = cursor.getInt(1); val text = cursor.getString(2)
+                        val normalizedText = text.replace(Regex("[ًٌٍَُِّْٰ]"), "")
+                        if (normalizedText.contains(normalizedQ)) {
+                            val surahName = surahs.firstOrNull { it.id == sid }?.name ?: ""
+                            sb.append("$surahName — آية $an:\n$text\n\n")
+                            count++
+                            if (count >= 50) break
+                        }
+                    }
+                    cursor.close()
+                }
             }
             db.close()
             results.text = if (count == 0) "لا نتائج" else "نتائج ($count):\n\n$sb"
