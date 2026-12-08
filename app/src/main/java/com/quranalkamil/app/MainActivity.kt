@@ -1,80 +1,37 @@
 package com.quranalkamil.app
 
 import android.os.Bundle
-import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import android.widget.ArrayAdapter
+import android.widget.ListView
+import android.widget.TextView
+import androidx.appcompat.app.AppCompatActivity
 import java.io.File
 
-class MainActivity : ComponentActivity() {
+class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Copy DB from assets if needed
         val dbFile = File(filesDir, "quran.db")
         if (!dbFile.exists()) {
             assets.open("quran.db").use { input ->
                 dbFile.outputStream().use { output -> input.copyTo(output) }
             }
         }
-        setContent {
-            MaterialTheme {
-                QuranScreen(dbFile)
-            }
+        val listView = ListView(this)
+        val surahs = loadSurahs(dbFile)
+        val adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, surahs.map { "${it.id}. ${it.name}" })
+        listView.adapter = adapter
+        listView.setOnItemClickListener { _, _, pos, _ ->
+            val s = surahs[pos]
+            val ayahs = loadAyahs(dbFile, s.id)
+            val sb = StringBuilder()
+            ayahs.forEach { sb.append("${it.text} ﴿${it.number}﴾\n\n") }
+            val tv = TextView(this)
+            tv.text = "${s.name}\n\n$sb"
+            tv.textSize = 20f
+            tv.setPadding(32, 32, 32, 32)
+            setContentView(tv)
         }
-    }
-}
-
-@Composable
-fun QuranScreen(dbFile: File) {
-    val surahs = remember { loadSurahs(dbFile) }
-    var selectedSurah by remember { mutableStateOf<Surah?>(null) }
-    var ayahs by remember { mutableStateOf<List<Ayah>>(emptyList()) }
-
-    if (selectedSurah == null) {
-        LazyColumn(Modifier.fillMaxSize().padding(16.dp)) {
-            items(surahs) { s ->
-                Card(
-                    onClick = {
-                        selectedSurah = s
-                        ayahs = loadAyahs(dbFile, s.id)
-                    },
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
-                ) {
-                    Text(
-                        "${s.id}. ${s.name} (${s.ayahCount} آية)",
-                        modifier = Modifier.padding(16.dp),
-                        fontSize = 18.sp
-                    )
-                }
-            }
-        }
-    } else {
-        Column(Modifier.fillMaxSize()) {
-            TopAppBar(
-                title = { Text(selectedSurah!!.name) },
-                navigationIcon = {
-                    TextButton(onClick = { selectedSurah = null }) { Text("رجوع") }
-                }
-            )
-            LazyColumn(Modifier.fillMaxSize().padding(16.dp)) {
-                items(ayahs) { a ->
-                    Text(
-                        "${a.text} ﴿${a.number}﴾",
-                        fontSize = 22.sp,
-                        lineHeight = 40.sp,
-                        modifier = Modifier.padding(vertical = 8.dp)
-                    )
-                }
-            }
-        }
+        setContentView(listView)
     }
 }
 
