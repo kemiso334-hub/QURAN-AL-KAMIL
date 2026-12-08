@@ -32,16 +32,16 @@ jobs:
       - name: Build Release APK
         run: ./gradlew :app:assembleRelease --stacktrace
 
-      - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug --stacktrace
-
       - name: Verify APK metadata
         continue-on-error: true
         run: |
           APK=$(ls app/build/outputs/apk/release/*.apk | head -1)
           echo "APK: $APK"
           AAPT=$(ls $ANDROID_HOME/build-tools/*/aapt 2>/dev/null | tail -1)
-          if [ -n "$AAPT" ]; then "$AAPT" dump badging "$APK" | grep -E "package:|application-label"; else echo "aapt not found, skipping"; fi
+          if [ -n "$AAPT" ]; then "$AAPT" dump badging "$APK" | grep -E "package:|application-label"; else echo "aapt not found, skipping" fi
+
+      - name: Build Debug APK
+        run: ./gradlew :app:assembleDebug --stacktrace
 
       - name: Upload Release APK artifact
         uses: actions/upload-artifact@v4
@@ -57,7 +57,7 @@ jobs:
           path: app/build/outputs/apk/debug/*.apk
           retention-days: 30
 
-      - name: Publish Release (APK direct download)
+      - name: Publish to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v7.2
@@ -67,8 +67,5 @@ jobs:
           files: |
             app/build/outputs/apk/debug/*.apk
             app/build/outputs/apk/release/*.apk
-          body: |
-            Quran Al-Kamil v7.2 — Debug & Release APKs.
-            Direct download (no login required):
-            - Debug: https://github.com/kemiso334-hub/QURAN-AL-KAMIL/releases/download/v7.2/app-debug.apk
-            - Release: https://github.com/kemiso334-hub/QURAN-AL-KAMIL/releases/download/v7.2/app-release-unsigned.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
