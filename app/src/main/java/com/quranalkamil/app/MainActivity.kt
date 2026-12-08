@@ -507,7 +507,7 @@ class MainActivity : AppCompatActivity() {
         } })
         layout.addView(Button(this).apply { text = "قائمة كتب التفسير المتاحة"; setOnClickListener { showTafsirBooks() } })
         layout.addView(TextView(this).apply { text = "مكتبة التفسير (B1): مدمجة (224MB)"; textSize = 14f; setTextColor(android.graphics.Color.parseColor(textColor)) })
-        layout.addView(Button(this).apply { text = "استيراد كتب التفسير (JSON.GZ)"; setOnClickListener {
+        layout.addView(Button(this).apply { text = "استيراد كتب التفسير (JSON)"; setOnClickListener {
             val intent = android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT).apply { addCategory(android.content.Intent.CATEGORY_OPENABLE); type = "*/*" }
             startActivityForResult(intent, 9003)
         } })
