@@ -32,7 +32,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         val tafsirFile = File(filesDir, "tafsir.db")
-        if (!tafsirFile.exists() && assets.list()?.contains("tafsir.db") == true) {
+        if (!tafsirFile.exists() && true) {
             assets.open("tafsir.db").use { input ->
                 tafsirFile.outputStream().use { output -> input.copyTo(output) }
             }
