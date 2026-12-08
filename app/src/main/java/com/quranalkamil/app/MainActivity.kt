@@ -1,11 +1,14 @@
 package com.quranalkamil.app
 
 import android.content.Context
+import android.content.Intent
 import android.content.SharedPreferences
+import android.net.Uri
 import android.graphics.Color
 import android.os.Bundle
 import android.view.Gravity
 import android.widget.*
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import java.io.File
@@ -19,6 +22,14 @@ class MainActivity : AppCompatActivity() {
     private var textColor = "#1A1A1A"
     private var accentColor = "#1B5E20"
     private val backStack = mutableListOf<() -> Unit>()
+    private val pdfPicker = registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        if (uri != null) {
+            val uris = prefs.getStringSet("pdf_tafsir_uris", mutableSetOf())?.toMutableSet() ?: mutableSetOf()
+            uris.add(uri.toString())
+            prefs.edit().putStringSet("pdf_tafsir_uris", uris).apply()
+            Toast.makeText(this, "تم إضافة تفسير PDF", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -201,6 +212,8 @@ class MainActivity : AppCompatActivity() {
         })
 
         val controls = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        controls.addView(Button(this).apply { text = "◀ السابق"; setOnClickListener { if (surahId > 1) { backStack.add { showSurah(surahId) }; showSurah(surahId - 1) } } })
+        controls.addView(Button(this).apply { text = "التالي ▶"; setOnClickListener { if (surahId < 114) { backStack.add { showSurah(surahId) }; showSurah(surahId + 1) } } })
         controls.addView(Button(this).apply { text = "أكبر"; setOnClickListener { fontSize += 2f; prefs.edit().putFloat("font_size", fontSize).apply(); showSurah(surahId) } })
         controls.addView(Button(this).apply { text = "أصغر"; setOnClickListener { fontSize = maxOf(14f, fontSize - 2f); prefs.edit().putFloat("font_size", fontSize).apply(); showSurah(surahId) } })
         controls.addView(Button(this).apply { text = if (nightMode) "☀️" else "🌙"; setOnClickListener { nightMode = !nightMode; prefs.edit().putBoolean("night_mode", nightMode).apply(); updateColors(); showSurah(surahId) } })
@@ -381,12 +394,47 @@ class MainActivity : AppCompatActivity() {
         setContentView(makeScroll(layout))
     }
 
+    private fun showTafsirBooks() {
+        val items = mutableListOf<String>()
+        val tafsirFile = File(filesDir, "tafsir.db")
+        if (tafsirFile.exists()) {
+            val db = android.database.sqlite.SQLiteDatabase.openDatabase(tafsirFile.path, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY)
+            val cursor = db.rawQuery("SELECT id, name, author FROM tafsirs", null)
+            while (cursor.moveToNext()) items.add("DB: ${cursor.getString(1)} — ${cursor.getString(2)}")
+            cursor.close(); db.close()
+        }
+        val pdfs = prefs.getStringSet("pdf_tafsir_uris", emptySet()) ?: emptySet()
+        pdfs.forEach { items.add("PDF: ${Uri.parse(it).lastPathSegment}") }
+        if (items.isEmpty()) {
+            AlertDialog.Builder(this).setTitle("كتب التفاسير").setMessage("لا توجد كتب تفسير. أضف PDF من الإعدادات.\n\nكتب تفسير شائعة: تفسير الجلالين، ابن كثير، السعدي، الطبري، البغوي، القرطبي، الشوكاني.").setPositiveButton("حسناً", null).show()
+        } else {
+            AlertDialog.Builder(this).setTitle("كتب التفاسير (${items.size})").setItems(items.toTypedArray()) { _, which ->
+                val pdfIndex = which - (if (tafsirFile.exists()) 0 else 0)
+                // open pdf if pdf
+                val pdfList = pdfs.toList()
+                if (which >= (if (tafsirFile.exists()) 0 else 0) && pdfList.isNotEmpty()) {
+                    // naive: if index beyond db count, treat as pdf
+                    val dbCount = if (tafsirFile.exists()) {
+                        val db = android.database.sqlite.SQLiteDatabase.openDatabase(tafsirFile.path, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY)
+                        val c = db.rawQuery("SELECT COUNT(*) FROM tafsirs", null); c.moveToFirst(); val n = c.getInt(0); c.close(); db.close(); n
+                    } else 0
+                    if (which >= dbCount) {
+                        val uri = Uri.parse(pdfList[which - dbCount])
+                        val intent = Intent(Intent.ACTION_VIEW).apply { setDataAndType(uri, "application/pdf"); flags = Intent.FLAG_GRANT_READ_URI_PERMISSION }
+                        startActivity(intent)
+                    }
+                }
+            }.setPositiveButton("إغلاق", null).show()
+        }
+    }
+
     private fun showSettings() {
         val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32, 32, 32, 32); setBackgroundColor(android.graphics.Color.parseColor(bgColor)) }
         layout.addView(TextView(this).apply { text = "الإعدادات"; textSize = 24f; setTextColor(android.graphics.Color.parseColor(textColor)) })
         layout.addView(Button(this).apply { text = "حجم الخط: ${fontSize.toInt()}"; setOnClickListener { fontSize += 2f; if (fontSize > 36f) fontSize = 16f; prefs.edit().putFloat("font_size", fontSize).apply(); showSettings() } })
         layout.addView(Button(this).apply { text = "الوضع: ${if (nightMode) "ليلي" else "نهاري"}"; setOnClickListener { nightMode = !nightMode; prefs.edit().putBoolean("night_mode", nightMode).apply(); updateColors(); showSettings() } })
-        layout.addView(Button(this).apply { text = "إعادة ضبط (مسح المفضلة)"; setOnClickListener { prefs.edit().remove("bookmarks").apply(); Toast.makeText(this@MainActivity, "تم", Toast.LENGTH_SHORT).show() } })
+        layout.addView(Button(this).apply { text = "كتب التفاسير (عرض)"; setOnClickListener { showTafsirBooks() } })
+        layout.addView(Button(this).apply { text = "إضافة تفسير PDF"; setOnClickListener { pdfPicker.launch("application/pdf") } })
         layout.addView(Button(this).apply { text = "رجوع"; setOnClickListener { showMainMenu() } })
         setContentView(makeScroll(layout))
     }
