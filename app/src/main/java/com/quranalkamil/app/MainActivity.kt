@@ -305,7 +305,7 @@ class MainActivity : AppCompatActivity() {
             val sb = StringBuilder()
             var count = 0
             // Check if query is "surah:ayah" format
-            val colonMatch = Regex("^(\d+):(\d+)$").find(q)
+            val colonMatch = Regex("^(\\d+):(\\d+)$").find(q)
             if (colonMatch != null) {
                 val sid = colonMatch.groupValues[1].toIntOrNull()
                 val an = colonMatch.groupValues[2].toIntOrNull()
