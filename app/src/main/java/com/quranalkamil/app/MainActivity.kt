@@ -2,6 +2,7 @@ package com.quranalkamil.app
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.graphics.Color
 import android.os.Bundle
 import android.view.Gravity
 import android.widget.*
@@ -12,15 +13,16 @@ import java.io.File
 class MainActivity : AppCompatActivity() {
     private lateinit var dbFile: File
     private lateinit var prefs: SharedPreferences
-    private var fontSize = 24f
+    private var fontSize = 26f
     private var nightMode = false
-    private var bgColor = "#FFFFFF"
+    private var bgColor = "#F5F0E8"
     private var textColor = "#1A1A1A"
+    private var accentColor = "#1B5E20"
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = getSharedPreferences("quran_prefs", Context.MODE_PRIVATE)
-        fontSize = prefs.getFloat("font_size", 24f)
+        fontSize = prefs.getFloat("font_size", 26f)
         nightMode = prefs.getBoolean("night_mode", false)
         updateColors()
         dbFile = File(filesDir, "quran.db")
@@ -30,7 +32,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         val tafsirFile = File(filesDir, "tafsir.db")
-        if (!tafsirFile.exists()) {
+        if (!tafsirFile.exists() && assets.list()?.contains("tafsir.db") == true) {
             assets.open("tafsir.db").use { input ->
                 tafsirFile.outputStream().use { output -> input.copyTo(output) }
             }
@@ -40,102 +42,191 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateColors() {
-        if (nightMode) { bgColor = "#1A1A2E"; textColor = "#E8E8E8" }
-        else { bgColor = "#FFFFFF"; textColor = "#1A1A1A" }
+        if (nightMode) { bgColor = "#0D1117"; textColor = "#E8E8E8"; accentColor = "#4CAF50" }
+        else { bgColor = "#F5F0E8"; textColor = "#1A1A1A"; accentColor = "#1B5E20" }
     }
 
     private fun makeScroll(layout: LinearLayout): ScrollView {
         val sv = ScrollView(this)
         sv.addView(layout)
+        sv.setBackgroundColor(android.graphics.Color.parseColor(bgColor))
         return sv
     }
 
     private fun showMainMenu() {
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(40, 60, 40, 40)
+            setPadding(32, 40, 32, 32)
             setBackgroundColor(android.graphics.Color.parseColor(bgColor))
         }
+        // Header
         layout.addView(TextView(this).apply {
             text = "القرآن الكريم"
-            textSize = 36f
+            textSize = 40f
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, 8)
+            setTextColor(android.graphics.Color.parseColor(accentColor))
+        })
+        layout.addView(TextView(this).apply {
+            text = "QURAN AL-KAMIL"
+            textSize = 14f
             gravity = Gravity.CENTER
             setPadding(0, 0, 0, 40)
-            setTextColor(android.graphics.Color.parseColor("#1B5E20"))
+            setTextColor(android.graphics.Color.parseColor("#888888"))
         })
-        val buttons = listOf(
-            "📖 متابعة القراءة" to { val last = prefs.getInt("last_surah", 1); showSurah(last) },
-            "📚 قائمة السور (114)" to { showSurahList() },
-            "🔍 بحث في القرآن" to { showSearch() },
-            "⭐ المفضلة" to { showBookmarks() },
-            "⚙️ الإعدادات" to { showSettings() }
+        // Horizontal button row
+        val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val btns1 = listOf(
+            "📖 متابعة" to { val last = prefs.getInt("last_surah", 1); showSurah(last) },
+            "📚 السور" to { showSurahList() }
         )
-        buttons.forEach { (label, action) ->
-            layout.addView(Button(this).apply { text = label; textSize = 18f; setPadding(20, 20, 20, 20); setOnClickListener { action() } })
-            layout.addView(Space(this).apply { minimumHeight = 16 })
+        btns1.forEach { (label, action) ->
+            row1.addView(Button(this).apply {
+                text = label; textSize = 16f; setPadding(16, 16, 16, 16)
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                setOnClickListener { action() }
+            })
         }
+        layout.addView(row1)
+        layout.addView(Space(this).apply { minimumHeight = 12 })
+        val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val btns2 = listOf(
+            "🔍 بحث" to { showSearch() },
+            "⭐ مفضلة" to { showBookmarks() },
+            "⚙️ إعدادات" to { showSettings() }
+        )
+        btns2.forEach { (label, action) ->
+            row2.addView(Button(this).apply {
+                text = label; textSize = 16f; setPadding(16, 16, 16, 16)
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                setOnClickListener { action() }
+            })
+        }
+        layout.addView(row2)
         setContentView(makeScroll(layout))
     }
 
     private fun showSurahList() {
         val surahs = loadSurahs(dbFile)
-        val listView = ListView(this)
-        val adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, surahs.map { "${it.id}. ${it.name}  (${it.ayahCount})" })
-        listView.adapter = adapter
-        listView.setOnItemClickListener { _, _, pos, _ ->
-            val s = surahs[pos]
-            prefs.edit().putInt("last_surah", s.id).apply()
-            showSurah(s.id)
-        }
-        val layout = LinearLayout(this).apply {
+        val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(20, 20, 20, 20)
+            setPadding(16, 16, 16, 16)
             setBackgroundColor(android.graphics.Color.parseColor(bgColor))
         }
-        layout.addView(TextView(this).apply { text = "السور (114)"; textSize = 24f; setPadding(0, 0, 0, 16); setTextColor(android.graphics.Color.parseColor(textColor)) })
-        layout.addView(listView)
-        setContentView(makeScroll(layout))
+        container.addView(TextView(this).apply {
+            text = "السور (114)"
+            textSize = 24f
+            setPadding(0, 0, 0, 12)
+            setTextColor(android.graphics.Color.parseColor(accentColor))
+        })
+        // Horizontal grid of surah cards
+        val grid = GridLayout(this).apply {
+            columnCount = 3
+            setPadding(0, 0, 0, 0)
+        }
+        surahs.forEach { s ->
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(12, 12, 12, 12)
+                setBackgroundColor(android.graphics.Color.parseColor(if (nightMode) "#2A2A3E" else "#FFFFFF"))
+                layoutParams = GridLayout.LayoutParams().apply {
+                    width = 0
+                    columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
+                    setMargins(4, 4, 4, 4)
+                }
+            }
+            card.addView(TextView(this).apply {
+                text = s.name
+                textSize = 16f
+                gravity = Gravity.CENTER
+                setTextColor(android.graphics.Color.parseColor(accentColor))
+            })
+            card.addView(TextView(this).apply {
+                text = "${s.id} · ${s.ayahCount} آية"
+                textSize = 12f
+                gravity = Gravity.CENTER
+                setTextColor(android.graphics.Color.parseColor("#888888"))
+            })
+            card.setOnClickListener {
+                prefs.edit().putInt("last_surah", s.id).apply()
+                showSurah(s.id)
+            }
+            grid.addView(card)
+        }
+        container.addView(grid)
+        val back = Button(this).apply { text = "رجوع"; setOnClickListener { showMainMenu() } }
+        container.addView(back)
+        val sv = ScrollView(this)
+        sv.addView(container)
+        sv.setBackgroundColor(android.graphics.Color.parseColor(bgColor))
+        setContentView(sv)
     }
 
     private fun showSurah(surahId: Int) {
         val surahs = loadSurahs(dbFile)
         val surah = surahs.firstOrNull { it.id == surahId } ?: return
         val ayahs = loadAyahs(dbFile, surahId)
+
+        val sv = ScrollView(this)
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(32, 32, 32, 32)
+            setPadding(24, 24, 24, 24)
             setBackgroundColor(android.graphics.Color.parseColor(bgColor))
         }
+
         layout.addView(TextView(this).apply {
             text = surah.name
-            textSize = 30f
+            textSize = 32f
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, 8)
+            setTextColor(android.graphics.Color.parseColor(accentColor))
+        })
+        layout.addView(TextView(this).apply {
+            text = "سورة ${surah.id} · ${surah.ayahCount} آية"
+            textSize = 14f
             gravity = Gravity.CENTER
             setPadding(0, 0, 0, 16)
-            setTextColor(android.graphics.Color.parseColor("#1B5E20"))
+            setTextColor(android.graphics.Color.parseColor("#888888"))
         })
+
         val controls = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         controls.addView(Button(this).apply { text = "أكبر"; setOnClickListener { fontSize += 2f; prefs.edit().putFloat("font_size", fontSize).apply(); showSurah(surahId) } })
         controls.addView(Button(this).apply { text = "أصغر"; setOnClickListener { fontSize = maxOf(14f, fontSize - 2f); prefs.edit().putFloat("font_size", fontSize).apply(); showSurah(surahId) } })
         controls.addView(Button(this).apply { text = if (nightMode) "☀️" else "🌙"; setOnClickListener { nightMode = !nightMode; prefs.edit().putBoolean("night_mode", nightMode).apply(); updateColors(); showSurah(surahId) } })
         controls.addView(Button(this).apply { text = "رجوع"; setOnClickListener { showMainMenu() } })
         layout.addView(controls)
+
         ayahs.forEach { a ->
-            layout.addView(TextView(this).apply {
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(16, 12, 16, 12)
+                setBackgroundColor(android.graphics.Color.parseColor(if (nightMode) "#2A2A3E" else "#FFFFFF"))
+                val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                lp.setMargins(0, 4, 0, 4)
+                layoutParams = lp
+            }
+            card.addView(TextView(this).apply {
                 text = "${a.text} ﴿${a.number}﴾"
                 textSize = fontSize
-                setPadding(0, 12, 0, 12)
+                setPadding(0, 4, 0, 4)
                 setTextColor(android.graphics.Color.parseColor(textColor))
                 setOnClickListener {
                     prefs.edit().putInt("last_surah", surahId).putInt("last_ayah_$surahId", a.number).apply()
                     showTafsirDialog(surahId, a.number, surah.name)
                 }
             })
+            layout.addView(card)
         }
-        setContentView(makeScroll(layout))
+        sv.addView(layout)
+        setContentView(sv)
     }
 
     private fun showTafsirDialog(surahId: Int, ayahNum: Int, surahName: String) {
         val tafsirFile = File(filesDir, "tafsir.db")
+        if (!tafsirFile.exists()) {
+            AlertDialog.Builder(this).setTitle("لا يوجد تفسير").setMessage("قاعدة بيانات التفسير غير متوفرة.").setPositiveButton("حسناً", null).show()
+            return
+        }
         val tafsirId = prefs.getInt("selected_tafsir", 1)
         val db = android.database.sqlite.SQLiteDatabase.openDatabase(tafsirFile.path, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY)
         val cursor = db.rawQuery("SELECT text FROM tafsir_text WHERE tafsir_id=? AND surah_id=? AND ayah_number=?", arrayOf(tafsirId.toString(), surahId.toString(), ayahNum.toString()))
@@ -166,12 +257,8 @@ class MainActivity : AppCompatActivity() {
         val cursor = db.rawQuery("SELECT id, name, author FROM tafsirs", null)
         val items = mutableListOf<String>()
         val ids = mutableListOf<Int>()
-        while (cursor.moveToNext()) {
-            ids.add(cursor.getInt(0))
-            items.add("${cursor.getString(1)} — ${cursor.getString(2)}")
-        }
-        cursor.close()
-        db.close()
+        while (cursor.moveToNext()) { ids.add(cursor.getInt(0)); items.add("${cursor.getString(1)} — ${cursor.getString(2)}") }
+        cursor.close(); db.close()
         AlertDialog.Builder(this)
             .setTitle("اختر كتاب التفسير")
             .setItems(items.toTypedArray()) { _, which ->
@@ -187,7 +274,7 @@ class MainActivity : AppCompatActivity() {
         layout.addView(input)
         val btn = Button(this).apply { text = "بحث" }
         layout.addView(btn)
-        val results = TextView(this).apply { textSize = 18f; setTextColor(android.graphics.Color.parseColor(textColor)) }
+        val results = TextView(this).apply { textSize = 16f; setTextColor(android.graphics.Color.parseColor(textColor)) }
         layout.addView(results)
         btn.setOnClickListener {
             val q = input.text.toString().trim()
