@@ -478,6 +478,8 @@ class MainActivity : AppCompatActivity() {
             if (jsonNames.isNotEmpty()) {
                 container.addView(TextView(this@MainActivity).apply { text = "كتب التفسير (مستوردة): ${jsonNames.joinToString("، ")}"; textSize = 14f; setTextColor(android.graphics.Color.parseColor(textColor)) })
             }
+            val asbab = TafsirStore.getAsbab(this@MainActivity, surahId, an)
+            if (asbab != null) {
                 container.addView(TextView(this@MainActivity).apply { text = "سبب النزول"; textSize = 18f; setTextColor(android.graphics.Color.parseColor(accentColor)); setPadding(0, 12, 0, 4) })
                 container.addView(TextView(this@MainActivity).apply { text = asbab; textSize = 16f; setTextColor(android.graphics.Color.parseColor(textColor)) })
             }
