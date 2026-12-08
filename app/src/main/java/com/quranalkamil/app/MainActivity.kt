@@ -209,7 +209,7 @@ class MainActivity : AppCompatActivity() {
         controls.addView(Button(this).apply { text = "أكبر"; setOnClickListener { fontSize += 2f; prefs.edit().putFloat("font_size", fontSize).apply(); showSurah(surahId) } })
         controls.addView(Button(this).apply { text = "أصغر"; setOnClickListener { fontSize = maxOf(14f, fontSize - 2f); prefs.edit().putFloat("font_size", fontSize).apply(); showSurah(surahId) } })
         controls.addView(Button(this).apply { text = if (nightMode) "☀️" else "🌙"; setOnClickListener { nightMode = !nightMode; prefs.edit().putBoolean("night_mode", nightMode).apply(); updateColors(); showSurah(surahId) } })
-        controls.addView(Button(this).apply { text = "رجوع"; setOnClickListener { showMainMenu() } })
+        controls.addView(Button(this).apply { text = "تفسير"; setOnClickListener { showTafsir(surahId, 1) } })
         layout.addView(controls)
 
         ayahs.forEach { a ->
@@ -417,6 +417,50 @@ class MainActivity : AppCompatActivity() {
         layout.addView(Button(this).apply { text = "رجوع"; setOnClickListener { showSettings() } })
         setContentView(makeScroll(layout))
     }
+    private fun showTafsir(surahId: Int, ayahNum: Int) {
+        val surahs = loadSurahs(dbFile)
+        val surah = surahs.firstOrNull { it.id == surahId } ?: return
+        val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32, 32, 32, 32); setBackgroundColor(android.graphics.Color.parseColor(bgColor)) }
+        layout.addView(TextView(this).apply { text = "${surah.name} — تفسير"; textSize = 24f; setTextColor(android.graphics.Color.parseColor(accentColor)) })
+        val input = EditText(this).apply { hint = "رقم الآية"; setText(ayahNum.toString()); inputType = android.text.InputType.TYPE_CLASS_NUMBER }
+        layout.addView(input)
+        val btn = Button(this).apply { text = "عرض" }
+        layout.addView(btn)
+        val container = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        layout.addView(container)
+        fun render(an: Int) {
+            container.removeAllViews()
+            if (!TafsirDownloader.isDownloaded(this@MainActivity)) {
+                container.addView(TextView(this@MainActivity).apply { text = "حمّل مكتبة التفسير أولاً من الإعدادات"; setTextColor(android.graphics.Color.parseColor(textColor)) })
+                return
+            }
+            val entries = TafsirStore.getTafsirs(this@MainActivity, surahId, an)
+            if (entries.isEmpty()) {
+                container.addView(TextView(this@MainActivity).apply { text = "لا تفسير متاح"; setTextColor(android.graphics.Color.parseColor(textColor)) })
+                return
+            }
+            entries.forEach { e ->
+                container.addView(TextView(this@MainActivity).apply { text = e.name; textSize = 18f; setTextColor(android.graphics.Color.parseColor(accentColor)); setPadding(0, 12, 0, 4) })
+                container.addView(TextView(this@MainActivity).apply { text = e.text; textSize = 16f; setTextColor(android.graphics.Color.parseColor(textColor)) })
+            }
+            // word analysis
+            val words = TafsirStore.getWordAnalysis(this@MainActivity, surahId, an)
+            if (words.isNotEmpty()) {
+                container.addView(TextView(this@MainActivity).apply { text = "تحليل كلمات"; textSize = 18f; setTextColor(android.graphics.Color.parseColor(accentColor)); setPadding(0, 12, 0, 4) })
+                words.forEach { w -> container.addView(TextView(this@MainActivity).apply { text = w; textSize = 14f; setTextColor(android.graphics.Color.parseColor(textColor)) }) }
+            }
+            val asbab = TafsirStore.getAsbab(this@MainActivity, surahId, an)
+            if (asbab != null) {
+                container.addView(TextView(this@MainActivity).apply { text = "سبب النزول"; textSize = 18f; setTextColor(android.graphics.Color.parseColor(accentColor)); setPadding(0, 12, 0, 4) })
+                container.addView(TextView(this@MainActivity).apply { text = asbab; textSize = 16f; setTextColor(android.graphics.Color.parseColor(textColor)) })
+            }
+        }
+        btn.setOnClickListener { val an = input.text.toString().toIntOrNull() ?: 1; render(an) }
+        render(ayahNum)
+        layout.addView(Button(this).apply { text = "رجوع"; setOnClickListener { showSurah(surahId) } })
+        setContentView(makeScroll(layout))
+    }
+
     private fun showSettings() {
         val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32, 32, 32, 32); setBackgroundColor(android.graphics.Color.parseColor(bgColor)) }
         layout.addView(TextView(this).apply { text = "الإعدادات"; textSize = 24f; setTextColor(android.graphics.Color.parseColor(textColor)) })
@@ -433,6 +477,18 @@ class MainActivity : AppCompatActivity() {
             startActivityForResult(intent, 9001)
         } })
         layout.addView(Button(this).apply { text = "قائمة كتب التفسير المتاحة"; setOnClickListener { showTafsirBooks() } })
+        layout.addView(Button(this).apply { text = "مكتبة التفسير (B1): ${if (TafsirDownloader.isDownloaded(this@MainActivity)) "متوفرة" else "غير منزّلة"}"; setOnClickListener {
+            if (TafsirDownloader.isDownloaded(this@MainActivity)) {
+                Toast.makeText(this@MainActivity, "المكتبة متوفرة", Toast.LENGTH_SHORT).show()
+            } else {
+                TafsirDownloader.download(this@MainActivity, { pct, d, t ->
+                    runOnUiThread { }
+                }, { ok, msg ->
+                    runOnUiThread { Toast.makeText(this@MainActivity, if (ok) "تم التنزيل ✅" else "فشل: $msg", Toast.LENGTH_LONG).show(); showSettings() }
+                })
+                Toast.makeText(this@MainActivity, "بدأ التنزيل (224MB)...", Toast.LENGTH_SHORT).show()
+            }
+        } })
         layout.addView(Button(this).apply { text = "رجوع"; setOnClickListener { showMainMenu() } })
         setContentView(makeScroll(layout))
     }
