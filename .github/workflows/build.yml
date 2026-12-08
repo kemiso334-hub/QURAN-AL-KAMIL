@@ -37,9 +37,19 @@ jobs:
           AAPT=$(ls $ANDROID_HOME/build-tools/*/aapt 2>/dev/null | tail -1)
           if [ -n "$AAPT" ]; then "$AAPT" dump badging "$APK" | grep -E "package:|application-label"; else echo "aapt not found, skipping"; fi
 
-      - name: Upload APK artifact
+      - name: Upload Release APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: quran-alkamil-v6-apk
+          name: quran-alkamil-v6-release
           path: app/build/outputs/apk/release/*.apk
+          retention-days: 30
+
+      - name: Build Debug APK
+        run: ./gradlew :app:assembleDebug --stacktrace
+
+      - name: Upload Debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: quran-alkamil-v6-debug
+          path: app/build/outputs/apk/debug/*.apk
           retention-days: 30
