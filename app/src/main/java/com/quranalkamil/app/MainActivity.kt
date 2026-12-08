@@ -223,7 +223,8 @@ class MainActivity : AppCompatActivity() {
         } })
         nav.addView(Button(this).apply { text = "سورة ▶"; setOnClickListener { val n = surahId + 1; if (n <= 114) { prefs.edit().putInt("last_surah", n).apply(); showSurah(n) } } })
         layout.addView(nav)
-        val controls = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL } setOnClickListener { val prev = surahId - 1; if (prev >= 1) { prefs.edit().putInt("last_surah", prev).apply(); showSurah(prev) } } })
+        val controls = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        controls.addView(Button(this).apply { text = "◀ السابق"; setOnClickListener { val prev = surahId - 1; if (prev >= 1) { prefs.edit().putInt("last_surah", prev).apply(); showSurah(prev) } } })
         controls.addView(Button(this).apply { text = "التالي ▶"; setOnClickListener { val next = surahId + 1; if (next <= 114) { prefs.edit().putInt("last_surah", next).apply(); showSurah(next) } } })
         controls.addView(Button(this).apply { text = "أكبر"; setOnClickListener { fontSize += 2f; prefs.edit().putFloat("font_size", fontSize).apply(); showSurah(surahId) } })
         controls.addView(Button(this).apply { text = "أصغر"; setOnClickListener { fontSize = maxOf(14f, fontSize - 2f); prefs.edit().putFloat("font_size", fontSize).apply(); showSurah(surahId) } })
