@@ -65,7 +65,8 @@ class MainActivity : AppCompatActivity() {
             val action = backStack.removeAt(backStack.lastIndex)
             action()
         } else {
-            super.onBackPressed()
+            // Prevent exiting the app; go to main menu instead
+            showMainMenu()
         }
     }
 
