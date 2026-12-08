@@ -417,6 +417,7 @@ class MainActivity : AppCompatActivity() {
         layout.addView(Button(this).apply { text = "رجوع"; setOnClickListener { showSettings() } })
         setContentView(makeScroll(layout))
     }
+    private fun showSettings() {
         val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32, 32, 32, 32); setBackgroundColor(android.graphics.Color.parseColor(bgColor)) }
         layout.addView(TextView(this).apply { text = "الإعدادات"; textSize = 24f; setTextColor(android.graphics.Color.parseColor(textColor)) })
         layout.addView(Button(this).apply { text = "حجم الخط: ${fontSize.toInt()}"; setOnClickListener { fontSize += 2f; if (fontSize > 36f) fontSize = 16f; prefs.edit().putFloat("font_size", fontSize).apply(); showSettings() } })
