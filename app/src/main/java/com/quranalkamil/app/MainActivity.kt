@@ -29,6 +29,12 @@ class MainActivity : AppCompatActivity() {
                 dbFile.outputStream().use { output -> input.copyTo(output) }
             }
         }
+        val tafsirFile = File(filesDir, "tafsir.db")
+        if (!tafsirFile.exists()) {
+            assets.open("tafsir.db").use { input ->
+                tafsirFile.outputStream().use { output -> input.copyTo(output) }
+            }
+        }
         val lastSurah = prefs.getInt("last_surah", 0)
         if (lastSurah > 0) showSurah(lastSurah) else showMainMenu()
     }
@@ -121,21 +127,58 @@ class MainActivity : AppCompatActivity() {
                 setTextColor(android.graphics.Color.parseColor(textColor))
                 setOnClickListener {
                     prefs.edit().putInt("last_surah", surahId).putInt("last_ayah_$surahId", a.number).apply()
-                    AlertDialog.Builder(this@MainActivity)
-                        .setTitle("آية ${a.number} — ${surah.name}")
-                        .setMessage("هل تريد حفظ هذه الآية في المفضلة؟")
-                        .setPositiveButton("حفظ") { _, _ ->
-                            val bookmarks = prefs.getStringSet("bookmarks", mutableSetOf()) ?: mutableSetOf()
-                            bookmarks.add("$surahId:${a.number}")
-                            prefs.edit().putStringSet("bookmarks", bookmarks).apply()
-                            Toast.makeText(this@MainActivity, "تم الحفظ", Toast.LENGTH_SHORT).show()
-                        }
-                        .setNegativeButton("إلغاء", null)
-                        .show()
+                    showTafsirDialog(surahId, a.number, surah.name)
                 }
             })
         }
         setContentView(makeScroll(layout))
+    }
+
+    private fun showTafsirDialog(surahId: Int, ayahNum: Int, surahName: String) {
+        val tafsirFile = File(filesDir, "tafsir.db")
+        val tafsirId = prefs.getInt("selected_tafsir", 1)
+        val db = android.database.sqlite.SQLiteDatabase.openDatabase(tafsirFile.path, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY)
+        val cursor = db.rawQuery("SELECT text FROM tafsir_text WHERE tafsir_id=? AND surah_id=? AND ayah_number=?", arrayOf(tafsirId.toString(), surahId.toString(), ayahNum.toString()))
+        val text = if (cursor.moveToFirst()) cursor.getString(0) else "لا يوجد تفسير لهذه الآية."
+        cursor.close()
+        val nameCursor = db.rawQuery("SELECT name, author FROM tafsirs WHERE id=?", arrayOf(tafsirId.toString()))
+        val (tName, tAuthor) = if (nameCursor.moveToFirst()) nameCursor.getString(0) to nameCursor.getString(1) else "تفسير" to ""
+        nameCursor.close()
+        db.close()
+        val ayahText = loadAyahs(dbFile, surahId).firstOrNull { it.number == ayahNum }?.text ?: ""
+        AlertDialog.Builder(this)
+            .setTitle("$surahName — آية $ayahNum")
+            .setMessage("﴿$ayahText﴾\n\n[$tName — $tAuthor]\n\n$text")
+            .setPositiveButton("تغيير التفسير") { _, _ -> showTafsirPicker(surahId, ayahNum, surahName) }
+            .setNegativeButton("إغلاق", null)
+            .setNeutralButton("حفظ") { _, _ ->
+                val bookmarks = prefs.getStringSet("bookmarks", mutableSetOf()) ?: mutableSetOf()
+                bookmarks.add("$surahId:$ayahNum")
+                prefs.edit().putStringSet("bookmarks", bookmarks).apply()
+                Toast.makeText(this@MainActivity, "تم الحفظ", Toast.LENGTH_SHORT).show()
+            }
+            .show()
+    }
+
+    private fun showTafsirPicker(surahId: Int, ayahNum: Int, surahName: String) {
+        val tafsirFile = File(filesDir, "tafsir.db")
+        val db = android.database.sqlite.SQLiteDatabase.openDatabase(tafsirFile.path, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY)
+        val cursor = db.rawQuery("SELECT id, name, author FROM tafsirs", null)
+        val items = mutableListOf<String>()
+        val ids = mutableListOf<Int>()
+        while (cursor.moveToNext()) {
+            ids.add(cursor.getInt(0))
+            items.add("${cursor.getString(1)} — ${cursor.getString(2)}")
+        }
+        cursor.close()
+        db.close()
+        AlertDialog.Builder(this)
+            .setTitle("اختر كتاب التفسير")
+            .setItems(items.toTypedArray()) { _, which ->
+                prefs.edit().putInt("selected_tafsir", ids[which]).apply()
+                showTafsirDialog(surahId, ayahNum, surahName)
+            }
+            .show()
     }
 
     private fun showSearch() {
