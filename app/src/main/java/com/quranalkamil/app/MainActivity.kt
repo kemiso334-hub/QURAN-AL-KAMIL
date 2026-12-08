@@ -32,6 +32,9 @@ class MainActivity : AppCompatActivity() {
                 dbFile.outputStream().use { output -> input.copyTo(output) }
             }
         }
+        if (!TafsirDownloader.isDownloaded(this)) {
+            TafsirDownloader.download(this, { _, _, _ -> }, { ok, _ -> runOnUiThread { if (ok) Toast.makeText(this, "تم تنزيل مكتبة التفسير ✅", Toast.LENGTH_SHORT).show() } })
+        }
         val tafsirFile = File(filesDir, "tafsir.db")
         if (!tafsirFile.exists() && true) {
             assets.open("tafsir.db").use { input ->
@@ -203,13 +206,29 @@ class MainActivity : AppCompatActivity() {
             setTextColor(android.graphics.Color.parseColor("#888888"))
         })
 
-        val controls = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val nav = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        nav.addView(Button(this).apply { text = "◀ سورة"; setOnClickListener { val p = surahId - 1; if (p >= 1) { prefs.edit().putInt("last_surah", p).apply(); showSurah(p) } } })
+        nav.addView(Button(this).apply { text = "◀ آية"; setOnClickListener {
+            val cur = prefs.getInt("last_ayah_$surahId", 1)
+            val prev = (cur - 1).coerceAtLeast(1)
+            prefs.edit().putInt("last_ayah_$surahId", prev).apply()
+            Toast.makeText(this@MainActivity, "آية $prev", Toast.LENGTH_SHORT).show()
+        } })
+        nav.addView(Button(this).apply { text = "آية ▶"; setOnClickListener {
+            val ayahs = loadAyahs(dbFile, surahId)
+            val cur = prefs.getInt("last_ayah_$surahId", 1)
+            val next = (cur + 1).coerceAtMost(ayahs.size)
+            prefs.edit().putInt("last_ayah_$surahId", next).apply()
+            Toast.makeText(this@MainActivity, "آية $next", Toast.LENGTH_SHORT).show()
+        } })
+        nav.addView(Button(this).apply { text = "سورة ▶"; setOnClickListener { val n = surahId + 1; if (n <= 114) { prefs.edit().putInt("last_surah", n).apply(); showSurah(n) } } })
+        layout.addView(nav)
         controls.addView(Button(this).apply { text = "◀ السابق"; setOnClickListener { val prev = surahId - 1; if (prev >= 1) { prefs.edit().putInt("last_surah", prev).apply(); showSurah(prev) } } })
         controls.addView(Button(this).apply { text = "التالي ▶"; setOnClickListener { val next = surahId + 1; if (next <= 114) { prefs.edit().putInt("last_surah", next).apply(); showSurah(next) } } })
         controls.addView(Button(this).apply { text = "أكبر"; setOnClickListener { fontSize += 2f; prefs.edit().putFloat("font_size", fontSize).apply(); showSurah(surahId) } })
         controls.addView(Button(this).apply { text = "أصغر"; setOnClickListener { fontSize = maxOf(14f, fontSize - 2f); prefs.edit().putFloat("font_size", fontSize).apply(); showSurah(surahId) } })
         controls.addView(Button(this).apply { text = if (nightMode) "☀️" else "🌙"; setOnClickListener { nightMode = !nightMode; prefs.edit().putBoolean("night_mode", nightMode).apply(); updateColors(); showSurah(surahId) } })
-        controls.addView(Button(this).apply { text = "تفسير"; setOnClickListener { showTafsir(surahId, 1) } })
+        controls.addView(Button(this).apply { text = "تفسير"; setOnClickListener { backStack.add { showSurah(surahId) }; showTafsir(surahId, 1) } })
         layout.addView(controls)
 
         ayahs.forEach { a ->
@@ -477,18 +496,7 @@ class MainActivity : AppCompatActivity() {
             startActivityForResult(intent, 9001)
         } })
         layout.addView(Button(this).apply { text = "قائمة كتب التفسير المتاحة"; setOnClickListener { showTafsirBooks() } })
-        layout.addView(Button(this).apply { text = "مكتبة التفسير (B1): ${if (TafsirDownloader.isDownloaded(this@MainActivity)) "متوفرة" else "غير منزّلة"}"; setOnClickListener {
-            if (TafsirDownloader.isDownloaded(this@MainActivity)) {
-                Toast.makeText(this@MainActivity, "المكتبة متوفرة", Toast.LENGTH_SHORT).show()
-            } else {
-                TafsirDownloader.download(this@MainActivity, { pct, d, t ->
-                    runOnUiThread { }
-                }, { ok, msg ->
-                    runOnUiThread { Toast.makeText(this@MainActivity, if (ok) "تم التنزيل ✅" else "فشل: $msg", Toast.LENGTH_LONG).show(); showSettings() }
-                })
-                Toast.makeText(this@MainActivity, "بدأ التنزيل (224MB)...", Toast.LENGTH_SHORT).show()
-            }
-        } })
+        layout.addView(TextView(this).apply { text = "مكتبة التفسير (B1): مدمجة (224MB)"; textSize = 14f; setTextColor(android.graphics.Color.parseColor(textColor)) })
         layout.addView(Button(this).apply { text = "رجوع"; setOnClickListener { showMainMenu() } })
         setContentView(makeScroll(layout))
     }
