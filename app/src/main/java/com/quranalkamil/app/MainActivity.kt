@@ -416,6 +416,10 @@ class MainActivity : AppCompatActivity() {
             set.add(path)
             prefs.edit().putStringSet("pdf_tafsirs", set).apply()
             Toast.makeText(this, "تمت إضافة كتاب PDF", Toast.LENGTH_SHORT).show()
+        } else if (requestCode == 9003 && resultCode == RESULT_OK) {
+            val uri = data?.data ?: return
+            val ok = TafsirJsonStore.import(this, uri)
+            Toast.makeText(this, if (ok) "تم استيراد كتب التفسير ✅" else "فشل الاستيراد", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -470,8 +474,10 @@ class MainActivity : AppCompatActivity() {
                 container.addView(TextView(this@MainActivity).apply { text = "تحليل كلمات"; textSize = 18f; setTextColor(android.graphics.Color.parseColor(accentColor)); setPadding(0, 12, 0, 4) })
                 words.forEach { w -> container.addView(TextView(this@MainActivity).apply { text = w; textSize = 14f; setTextColor(android.graphics.Color.parseColor(textColor)) }) }
             }
-            val asbab = TafsirStore.getAsbab(this@MainActivity, surahId, an)
-            if (asbab != null) {
+            val jsonNames = TafsirJsonStore.getTafsirNames(this@MainActivity, surahId, an)
+            if (jsonNames.isNotEmpty()) {
+                container.addView(TextView(this@MainActivity).apply { text = "كتب التفسير (مستوردة): ${jsonNames.joinToString("، ")}"; textSize = 14f; setTextColor(android.graphics.Color.parseColor(textColor)) })
+            }
                 container.addView(TextView(this@MainActivity).apply { text = "سبب النزول"; textSize = 18f; setTextColor(android.graphics.Color.parseColor(accentColor)); setPadding(0, 12, 0, 4) })
                 container.addView(TextView(this@MainActivity).apply { text = asbab; textSize = 16f; setTextColor(android.graphics.Color.parseColor(textColor)) })
             }
@@ -499,6 +505,10 @@ class MainActivity : AppCompatActivity() {
         } })
         layout.addView(Button(this).apply { text = "قائمة كتب التفسير المتاحة"; setOnClickListener { showTafsirBooks() } })
         layout.addView(TextView(this).apply { text = "مكتبة التفسير (B1): مدمجة (224MB)"; textSize = 14f; setTextColor(android.graphics.Color.parseColor(textColor)) })
+        layout.addView(Button(this).apply { text = "استيراد كتب التفسير (JSON.GZ)"; setOnClickListener {
+            val intent = android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT).apply { addCategory(android.content.Intent.CATEGORY_OPENABLE); type = "*/*" }
+            startActivityForResult(intent, 9003)
+        } })
         layout.addView(Button(this).apply { text = "رجوع"; setOnClickListener { showMainMenu() } })
         setContentView(makeScroll(layout))
     }
