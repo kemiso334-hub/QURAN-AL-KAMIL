@@ -328,24 +328,16 @@ class MainActivity : AppCompatActivity() {
     // ---------- mushaf reader ----------
 
     private fun showReader(page: Int) {
-        val root = FrameLayout(this).apply { setBackgroundColor(Color.parseColor(bgColor)) }
+        val root = FrameLayout(this).apply {
+            // Backdrop visible in the margins around the framed page.
+            setBackgroundColor(Color.parseColor(if (nightMode) "#0B0D14" else "#E9E0C8"))
+        }
 
         pager = ViewPager2(this).apply {
             id = View.generateViewId()
             orientation = ViewPager2.ORIENTATION_HORIZONTAL
             offscreenPageLimit = 1
             adapter = PageAdapter()
-        }
-        var downX = 0f; var downY = 0f; var downT = 0L
-        pager.setOnTouchListener { _, e ->
-            when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { downX = e.rawX; downY = e.rawY; downT = System.currentTimeMillis() }
-                MotionEvent.ACTION_UP -> {
-                    val dx = Math.abs(e.rawX - downX); val dy = Math.abs(e.rawY - downY)
-                    if (dx < 24 && dy < 24 && System.currentTimeMillis() - downT < 350) toggleChrome()
-                }
-            }
-            false
         }
         pager.registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
             override fun onPageSelected(position: Int) {
@@ -356,7 +348,11 @@ class MainActivity : AppCompatActivity() {
             }
         })
         root.addView(pager, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT).apply {
+            // Fixed insets: the framed page never slides under the toolbars,
+            // so hiding/showing chrome never reflows the page.
+            setMargins(dp(12), dp(64), dp(12), dp(60))
+        })
 
         readerToolbar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -479,17 +475,40 @@ class MainActivity : AppCompatActivity() {
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
+                // Decorative mushaf frame: rounded page sheet with a border,
+                // so the page reads like a physical page, not full-bleed text.
+                val gd = android.graphics.drawable.GradientDrawable().apply {
+                    shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+                    cornerRadius = dp(16).toFloat()
+                    setColor(Color.parseColor(bgColor))
+                    setStroke(dp(2), Color.parseColor(if (nightMode) "#4E5D49" else "#B9975B"))
+                }
+                background = gd
+                clipToOutline = true
+                outlineProvider = object : android.view.ViewOutlineProvider() {
+                    override fun getOutline(view: View, outline: android.graphics.Outline) {
+                        outline.setRoundRect(0, 0, view.width, view.height, dp(16).toFloat())
+                    }
+                }
             }
-            val scroll = android.widget.ScrollView(parent.context)
+            val scroll = android.widget.ScrollView(parent.context).apply {
+                // Tap on empty page area toggles chrome (body click handles text area).
+                setOnClickListener { toggleChrome() }
+            }
             val body = TextView(parent.context).apply {
-                setPadding(dp(20), dp(64), dp(20), dp(64))
+                setPadding(dp(20), dp(18), dp(20), dp(18))
                 gravity = Gravity.START or Gravity.TOP
                 includeFontPadding = false
+                // Reliable tap target: child click fires even though the parent
+                // pager/scroll handling swallows raw touch listeners.
+                setOnClickListener { toggleChrome() }
             }
             scroll.addView(body, ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             frame.addView(scroll, FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT).apply {
+                setMargins(dp(6), dp(6), dp(6), dp(6))
+            })
             val holder = PageHolder(frame)
             holder.itemView.tag = intArrayOf(scroll.id, body.id)
             // keep direct refs via tag-less approach: store in holder views by traversal in bind
