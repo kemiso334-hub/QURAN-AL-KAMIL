@@ -32,15 +32,6 @@ class MainActivity : AppCompatActivity() {
                 dbFile.outputStream().use { output -> input.copyTo(output) }
             }
         }
-        if (!TafsirDownloader.isDownloaded(this)) {
-            TafsirDownloader.download(this, { _, _, _ -> }, { ok, _ -> runOnUiThread { if (ok) Toast.makeText(this, "تم تنزيل مكتبة التفسير ✅", Toast.LENGTH_SHORT).show() } })
-        }
-        val tafsirFile = File(filesDir, "tafsir.db")
-        if (!tafsirFile.exists() && true) {
-            assets.open("tafsir.db").use { input ->
-                tafsirFile.outputStream().use { output -> input.copyTo(output) }
-            }
-        }
         val lastSurah = prefs.getInt("last_surah", 0)
         if (!prefs.contains("verse_total")) {
             prefs.edit().putInt("verse_total", 6236).apply()
@@ -230,7 +221,6 @@ class MainActivity : AppCompatActivity() {
         controls.addView(Button(this).apply { text = "أكبر"; setOnClickListener { fontSize += 2f; prefs.edit().putFloat("font_size", fontSize).apply(); showSurah(surahId) } })
         controls.addView(Button(this).apply { text = "أصغر"; setOnClickListener { fontSize = maxOf(14f, fontSize - 2f); prefs.edit().putFloat("font_size", fontSize).apply(); showSurah(surahId) } })
         controls.addView(Button(this).apply { text = if (nightMode) "☀️" else "🌙"; setOnClickListener { nightMode = !nightMode; prefs.edit().putBoolean("night_mode", nightMode).apply(); updateColors(); showSurah(surahId) } })
-        controls.addView(Button(this).apply { text = "تفسير"; setOnClickListener { backStack.add { showSurah(surahId) }; showTafsir(surahId, 1) } })
         layout.addView(controls)
 
         ayahs.forEach { a ->
@@ -249,60 +239,13 @@ class MainActivity : AppCompatActivity() {
                 setTextColor(android.graphics.Color.parseColor(textColor))
                 setOnClickListener {
                     prefs.edit().putInt("last_surah", surahId).putInt("last_ayah_$surahId", a.number).apply()
-                    showTafsirDialog(surahId, a.number, surah.name)
+                    Toast.makeText(this@MainActivity, "${surah.name} — آية ${a.number}", Toast.LENGTH_SHORT).show()
                 }
             })
             layout.addView(card)
         }
         sv.addView(layout)
         setContentView(sv)
-    }
-
-    private fun showTafsirDialog(surahId: Int, ayahNum: Int, surahName: String) {
-        val tafsirFile = File(filesDir, "tafsir.db")
-        if (!tafsirFile.exists()) {
-            AlertDialog.Builder(this).setTitle("لا يوجد تفسير").setMessage("قاعدة بيانات التفسير غير متوفرة.").setPositiveButton("حسناً", null).show()
-            return
-        }
-        val tafsirId = prefs.getInt("selected_tafsir", 1)
-        val db = android.database.sqlite.SQLiteDatabase.openDatabase(tafsirFile.path, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY)
-        val cursor = db.rawQuery("SELECT text FROM tafsir_text WHERE tafsir_id=? AND surah_id=? AND ayah_number=?", arrayOf(tafsirId.toString(), surahId.toString(), ayahNum.toString()))
-        val text = if (cursor.moveToFirst()) cursor.getString(0) else "لا يوجد تفسير لهذه الآية."
-        cursor.close()
-        val nameCursor = db.rawQuery("SELECT name, author FROM tafsirs WHERE id=?", arrayOf(tafsirId.toString()))
-        val (tName, tAuthor) = if (nameCursor.moveToFirst()) nameCursor.getString(0) to nameCursor.getString(1) else "تفسير" to ""
-        nameCursor.close()
-        db.close()
-        val ayahText = loadAyahs(dbFile, surahId).firstOrNull { it.number == ayahNum }?.text ?: ""
-        AlertDialog.Builder(this)
-            .setTitle("$surahName — آية $ayahNum")
-            .setMessage("﴿$ayahText﴾\n\n[$tName — $tAuthor]\n\n$text")
-            .setPositiveButton("تغيير التفسير") { _, _ -> showTafsirPicker(surahId, ayahNum, surahName) }
-            .setNegativeButton("إغلاق", null)
-            .setNeutralButton("حفظ") { _, _ ->
-                val bookmarks = prefs.getStringSet("bookmarks", mutableSetOf()) ?: mutableSetOf()
-                bookmarks.add("$surahId:$ayahNum")
-                prefs.edit().putStringSet("bookmarks", bookmarks).apply()
-                Toast.makeText(this@MainActivity, "تم الحفظ", Toast.LENGTH_SHORT).show()
-            }
-            .show()
-    }
-
-    private fun showTafsirPicker(surahId: Int, ayahNum: Int, surahName: String) {
-        val tafsirFile = File(filesDir, "tafsir.db")
-        val db = android.database.sqlite.SQLiteDatabase.openDatabase(tafsirFile.path, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY)
-        val cursor = db.rawQuery("SELECT id, name, author FROM tafsirs", null)
-        val items = mutableListOf<String>()
-        val ids = mutableListOf<Int>()
-        while (cursor.moveToNext()) { ids.add(cursor.getInt(0)); items.add("${cursor.getString(1)} — ${cursor.getString(2)}") }
-        cursor.close(); db.close()
-        AlertDialog.Builder(this)
-            .setTitle("اختر كتاب التفسير")
-            .setItems(items.toTypedArray()) { _, which ->
-                prefs.edit().putInt("selected_tafsir", ids[which]).apply()
-                showTafsirDialog(surahId, ayahNum, surahName)
-            }
-            .show()
     }
 
     private fun showSearch() {
@@ -409,77 +352,6 @@ class MainActivity : AppCompatActivity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == 9001 && resultCode == RESULT_OK) {
-            val uri = data?.data ?: return
-            val path = uri.toString()
-            val set = prefs.getStringSet("pdf_tafsirs", mutableSetOf()) ?: mutableSetOf()
-            set.add(path)
-            prefs.edit().putStringSet("pdf_tafsirs", set).apply()
-            Toast.makeText(this, "تمت إضافة كتاب PDF", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    private fun showTafsirBooks() {
-        val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32, 32, 32, 32); setBackgroundColor(android.graphics.Color.parseColor(bgColor)) }
-        layout.addView(TextView(this).apply { text = "كتب التفسير"; textSize = 24f; setTextColor(android.graphics.Color.parseColor(accentColor)) })
-        val available = listOf("الجلالين", "ابن كثير", "السعدي", "الطبري", "القرطبي", "ابن عاشور", "البغوي", "الشوكاني")
-        layout.addView(TextView(this).apply { text = "المتوفرة (tafsir.db): الجلالين، ابن كثير، السعدي"; textSize = 16f; setTextColor(android.graphics.Color.parseColor(textColor)) })
-        layout.addView(TextView(this).apply { text = "كتب أخرى (للتحميل): ${available.joinToString("، ")}"; textSize = 14f; setTextColor(android.graphics.Color.parseColor(textColor)) })
-        val pdfs = prefs.getStringSet("pdf_tafsirs", emptySet()) ?: emptySet()
-        if (pdfs.isNotEmpty()) {
-            layout.addView(TextView(this).apply { text = "PDF مضاف:"; textSize = 18f; setTextColor(android.graphics.Color.parseColor(accentColor)) })
-            pdfs.forEach { p ->
-                layout.addView(Button(this).apply { text = "فتح PDF"; setOnClickListener {
-                    val intent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply { setDataAndType(android.net.Uri.parse(p), "application/pdf"); addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-                    startActivity(intent)
-                } })
-            }
-        }
-        layout.addView(Button(this).apply { text = "رجوع"; setOnClickListener { showSettings() } })
-        setContentView(makeScroll(layout))
-    }
-    private fun showTafsir(surahId: Int, ayahNum: Int) {
-        val surahs = loadSurahs(dbFile)
-        val surah = surahs.firstOrNull { it.id == surahId } ?: return
-        val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32, 32, 32, 32); setBackgroundColor(android.graphics.Color.parseColor(bgColor)) }
-        layout.addView(TextView(this).apply { text = "${surah.name} — تفسير"; textSize = 24f; setTextColor(android.graphics.Color.parseColor(accentColor)) })
-        val input = EditText(this).apply { hint = "رقم الآية"; setText(ayahNum.toString()); inputType = android.text.InputType.TYPE_CLASS_NUMBER }
-        layout.addView(input)
-        val btn = Button(this).apply { text = "عرض" }
-        layout.addView(btn)
-        val container = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        layout.addView(container)
-        fun render(an: Int) {
-            container.removeAllViews()
-            if (!TafsirDownloader.isDownloaded(this@MainActivity)) {
-                container.addView(TextView(this@MainActivity).apply { text = "حمّل مكتبة التفسير أولاً من الإعدادات"; setTextColor(android.graphics.Color.parseColor(textColor)) })
-                return
-            }
-            val entries = TafsirStore.getTafsirs(this@MainActivity, surahId, an)
-            if (entries.isEmpty()) {
-                container.addView(TextView(this@MainActivity).apply { text = "لا تفسير متاح"; setTextColor(android.graphics.Color.parseColor(textColor)) })
-                return
-            }
-            entries.forEach { e ->
-                container.addView(TextView(this@MainActivity).apply { text = e.name; textSize = 18f; setTextColor(android.graphics.Color.parseColor(accentColor)); setPadding(0, 12, 0, 4) })
-                container.addView(TextView(this@MainActivity).apply { text = e.text; textSize = 16f; setTextColor(android.graphics.Color.parseColor(textColor)) })
-            }
-            // word analysis
-            val words = TafsirStore.getWordAnalysis(this@MainActivity, surahId, an)
-            if (words.isNotEmpty()) {
-                container.addView(TextView(this@MainActivity).apply { text = "تحليل كلمات"; textSize = 18f; setTextColor(android.graphics.Color.parseColor(accentColor)); setPadding(0, 12, 0, 4) })
-                words.forEach { w -> container.addView(TextView(this@MainActivity).apply { text = w; textSize = 14f; setTextColor(android.graphics.Color.parseColor(textColor)) }) }
-            }
-            val asbab = TafsirStore.getAsbab(this@MainActivity, surahId, an)
-            if (asbab != null) {
-                container.addView(TextView(this@MainActivity).apply { text = "سبب النزول"; textSize = 18f; setTextColor(android.graphics.Color.parseColor(accentColor)); setPadding(0, 12, 0, 4) })
-                container.addView(TextView(this@MainActivity).apply { text = asbab; textSize = 16f; setTextColor(android.graphics.Color.parseColor(textColor)) })
-            }
-        }
-        btn.setOnClickListener { val an = input.text.toString().toIntOrNull() ?: 1; render(an) }
-        render(ayahNum)
-        layout.addView(Button(this).apply { text = "رجوع"; setOnClickListener { showSurah(surahId) } })
-        setContentView(makeScroll(layout))
     }
 
     private fun showSettings() {
@@ -493,12 +365,6 @@ class MainActivity : AppCompatActivity() {
             if (enabled) QuranVerseReceiver.schedule(this@MainActivity) else QuranVerseReceiver.cancel(this@MainActivity)
             showSettings()
         } })
-        layout.addView(Button(this).apply { text = "كتب التفسير (PDF): اختيار"; setOnClickListener {
-            val intent = android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT).apply { addCategory(android.content.Intent.CATEGORY_OPENABLE); type = "application/pdf" }
-            startActivityForResult(intent, 9001)
-        } })
-        layout.addView(Button(this).apply { text = "قائمة كتب التفسير المتاحة"; setOnClickListener { showTafsirBooks() } })
-        layout.addView(TextView(this).apply { text = "مكتبة التفسير (B1): مدمجة (224MB)"; textSize = 14f; setTextColor(android.graphics.Color.parseColor(textColor)) })
         layout.addView(Button(this).apply { text = "رجوع"; setOnClickListener { showMainMenu() } })
         setContentView(makeScroll(layout))
     }
