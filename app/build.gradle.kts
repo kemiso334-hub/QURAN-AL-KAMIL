@@ -10,8 +10,8 @@ android {
         applicationId = "com.quranalkamil.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "7.2"
+        versionCode = 10
+        versionName = "8.0"
     }
     buildTypes {
         release {
@@ -32,4 +32,6 @@ dependencies {
     implementation(libs.core.ktx)
     implementation(libs.appcompat)
     implementation(libs.material)
+    implementation(libs.viewpager2)
+    implementation(libs.recyclerview)
 }

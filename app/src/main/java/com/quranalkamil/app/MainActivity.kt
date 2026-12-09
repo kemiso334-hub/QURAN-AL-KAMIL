@@ -4,21 +4,54 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Color
 import android.os.Bundle
+import android.text.Editable
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.TextWatcher
+import android.text.style.BackgroundColorSpan
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
 import android.widget.*
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.recyclerview.widget.RecyclerView
+import androidx.viewpager2.widget.ViewPager2
 import java.io.File
 
 class MainActivity : AppCompatActivity() {
-    private lateinit var dbFile: File
+
     private lateinit var prefs: SharedPreferences
     private var fontSize = 26f
     private var nightMode = false
     private var bgColor = "#F5F0E8"
     private var textColor = "#1A1A1A"
     private var accentColor = "#1B5E20"
+    private var cardColorHex = "#FFFFFF"
     private val backStack = mutableListOf<() -> Unit>()
+
+    // Quran data loaded once into memory (no repeated DB opens).
+    private var surahs: List<Surah> = emptyList()
+    private val ayahsBySurah = mutableMapOf<Int, List<Ayah>>()
+    private val searchIndex = mutableListOf<SearchEntry>()
+
+    // Reader state.
+    private lateinit var pager: ViewPager2
+    private lateinit var readerToolbar: LinearLayout
+    private lateinit var readerBottom: LinearLayout
+    private lateinit var readerTitle: TextView
+    private lateinit var readerInfo: TextView
+    private lateinit var readerFavBtn: Button
+    private var currentPage = 1
+    private var pendingHighlight: Pair<Int, Int>? = null
+    private var chromeVisible = true
+    private var hideRunnable: Runnable? = null
+    private val pageDataCache = mutableMapOf<Int, PageData>()
+
+    private data class SearchEntry(val surah: Int, val ayah: Int, val normText: String)
+    private data class Seg(val surah: Int, val ayah: Int, val start: Int, val end: Int)
+    private data class PageData(val header: String, val body: String, val segs: List<Seg>)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -26,365 +59,794 @@ class MainActivity : AppCompatActivity() {
         fontSize = prefs.getFloat("font_size", 26f)
         nightMode = prefs.getBoolean("night_mode", false)
         updateColors()
-        dbFile = File(filesDir, "quran.db")
+        val dbFile = File(filesDir, "quran.db")
         if (!dbFile.exists()) {
             assets.open("quran.db").use { input ->
                 dbFile.outputStream().use { output -> input.copyTo(output) }
             }
         }
-        val lastSurah = prefs.getInt("last_surah", 0)
-        if (!prefs.contains("verse_total")) {
-            prefs.edit().putInt("verse_total", 6236).apply()
-        }
-        if (lastSurah > 0) showSurah(lastSurah) else showMainMenu()
-    }
-
-    private fun updateColors() {
-        if (nightMode) { bgColor = "#0D1117"; textColor = "#E8E8E8"; accentColor = "#4CAF50" }
-        else { bgColor = "#F5F0E8"; textColor = "#1A1A1A"; accentColor = "#1B5E20" }
-    }
-
-    private fun makeScroll(layout: LinearLayout): ScrollView {
-        val sv = ScrollView(this)
-        sv.addView(layout)
-        sv.setBackgroundColor(android.graphics.Color.parseColor(bgColor))
-        return sv
+        loadAllQuran(dbFile)
+        showHome()
     }
 
     override fun onBackPressed() {
         if (backStack.isNotEmpty()) {
-            val action = backStack.removeAt(backStack.lastIndex)
-            action()
+            val back = backStack.removeAt(backStack.size - 1)
+            back.invoke()
         } else {
-            // Prevent exiting the app; go to main menu instead
-            showMainMenu()
+            super.onBackPressed()
         }
     }
 
-    private fun showMainMenu() {
-        val layout = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(32, 40, 32, 32)
-            setBackgroundColor(android.graphics.Color.parseColor(bgColor))
+    override fun onPause() {
+        super.onPause()
+        if (::pager.isInitialized) savePositionForPage(currentPage)
+    }
+
+    // ---------- data ----------
+
+    private fun loadAllQuran(dbFile: File) {
+        val db = android.database.sqlite.SQLiteDatabase.openDatabase(dbFile.path, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY)
+        val surahList = mutableListOf<Surah>()
+        db.rawQuery("SELECT id, name, ayah_count FROM surahs ORDER BY id", null).use { c ->
+            while (c.moveToNext()) surahList.add(Surah(c.getInt(0), c.getString(1), c.getInt(2)))
         }
-        // Header
-        layout.addView(TextView(this).apply {
-            text = "القرآن الكريم"
-            textSize = 40f
-            gravity = Gravity.CENTER
-            setPadding(0, 0, 0, 8)
-            setTextColor(android.graphics.Color.parseColor(accentColor))
-        })
+        surahs = surahList
+        ayahsBySurah.clear()
+        searchIndex.clear()
+        db.rawQuery("SELECT surah_id, ayah_number, text FROM ayahs ORDER BY surah_id, ayah_number", null).use { c ->
+            while (c.moveToNext()) {
+                val sid = c.getInt(0); val an = c.getInt(1); val txt = c.getString(2)
+                ayahsBySurah.getOrPut(sid) { mutableListOf() }.let { (it as MutableList<Ayah>).add(Ayah(an, txt)) }
+                searchIndex.add(SearchEntry(sid, an, normalize(txt)))
+            }
+        }
+        db.close()
+    }
+
+    private fun ayahText(surah: Int, ayah: Int): String = ayahsBySurah[surah]?.getOrNull(ayah - 1)?.text ?: ""
+
+    private fun surahName(surah: Int): String = surahs.firstOrNull { it.id == surah }?.name ?: "سورة $surah"
+
+    private fun normalize(s: String): String {
+        var r = s.replace(Regex("[\u0640\u064B-\u06ED]"), "")
+        r = r.replace(Regex("[إأآ]"), "ا").replace("ى", "ي").replace("ؤ", "و").replace("ئ", "ي").replace("ة", "ه")
+        return r
+    }
+
+    // ---------- theme / helpers ----------
+
+    private fun updateColors() {
+        if (nightMode) {
+            bgColor = "#171926"; textColor = "#EDE6D6"; accentColor = "#8BC34A"; cardColorHex = "#23263A"
+        } else {
+            bgColor = "#F5F0E8"; textColor = "#1A1A1A"; accentColor = "#1B5E20"; cardColorHex = "#FFFFFF"
+        }
+    }
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    private fun makeScroll(content: View): ScrollView {
+        val sv = ScrollView(this)
+        sv.addView(content)
+        return sv
+    }
+
+    private fun baseLayout(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(dp(24), dp(24), dp(24), dp(24))
+        setBackgroundColor(Color.parseColor(bgColor))
+    }
+
+    private fun headerTitle(text: String): TextView = TextView(this).apply {
+        this.text = text
+        textSize = 30f
+        gravity = Gravity.CENTER
+        setPadding(0, 0, 0, dp(8))
+        setTextColor(Color.parseColor(accentColor))
+        setTypeface(typeface, android.graphics.Typeface.BOLD)
+    }
+
+    private fun bigButton(text: String, onClick: () -> Unit): Button = Button(this).apply {
+        this.text = text
+        textSize = 18f
+        setPadding(dp(8), dp(10), dp(8), dp(10))
+        setTextColor(Color.parseColor(textColor))
+        setOnClickListener { onClick() }
+    }
+
+    private fun buttonRow(a: Pair<String, () -> Unit>, b: Pair<String, () -> Unit>): LinearLayout {
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        lp.setMargins(dp(4), dp(4), dp(4), dp(4))
+        row.addView(bigButton(a.first, a.second).apply { layoutParams = lp })
+        row.addView(bigButton(b.first, b.second).apply { layoutParams = LinearLayout.LayoutParams(lp) })
+        row.setPadding(0, dp(2), 0, dp(2))
+        return row
+    }
+
+    private fun lastPosition(): Pair<Int, Int> {
+        val s = prefs.getInt("last_pos_surah", 0)
+        val a = prefs.getInt("last_pos_ayah", 0)
+        if (s in 1..114 && a >= 1) return Pair(s, a)
+        val ls = prefs.getInt("last_surah", 1)
+        val la = prefs.getInt("last_ayah_$ls", 1)
+        return Pair(ls.coerceIn(1, 114), la.coerceAtLeast(1))
+    }
+
+    private fun savePositionForPage(page: Int) {
+        val (s, a) = MushafMap.pageStart(page)
+        prefs.edit()
+            .putInt("last_page", page)
+            .putInt("last_surah", s)
+            .putInt("last_ayah_$s", a)
+            .putInt("last_pos_surah", s)
+            .putInt("last_pos_ayah", a)
+            .apply()
+    }
+
+    private fun bookmarks(): MutableSet<String> =
+        (prefs.getStringSet("bookmarks", mutableSetOf<String>()) ?: mutableSetOf()).toMutableSet()
+
+    private fun saveBookmarks(set: Set<String>) {
+        prefs.edit().putStringSet("bookmarks", set).apply()
+    }
+
+    private fun readerActive(): Boolean = ::pager.isInitialized && pager.isAttachedToWindow
+
+    // ---------- home ----------
+
+    private fun showHome() {
+        val layout = baseLayout()
+        layout.addView(headerTitle("القرآن الكريم"))
         layout.addView(TextView(this).apply {
             text = "QURAN AL-KAMIL"
-            textSize = 14f
+            textSize = 13f
             gravity = Gravity.CENTER
-            setPadding(0, 0, 0, 40)
-            setTextColor(android.graphics.Color.parseColor("#888888"))
+            setPadding(0, 0, 0, dp(20))
+            setTextColor(Color.parseColor("#888888"))
         })
-        // Horizontal button row
-        val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val btns1 = listOf(
-            "📖 متابعة" to { val last = prefs.getInt("last_surah", 1); showSurah(last) },
-            "📚 السور" to { showSurahList() }
-        )
-        btns1.forEach { (label, action) ->
-            row1.addView(Button(this).apply {
-                text = label; textSize = 16f; setPadding(16, 16, 16, 16)
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                setOnClickListener { backStack.add { showMainMenu() }; action() }
-            })
+
+        val (ls, la) = lastPosition()
+        val lastPage = MushafMap.pageOf(ls, la)
+        val continueCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(16), dp(20), dp(16))
+            setBackgroundColor(Color.parseColor(cardColorHex))
         }
-        layout.addView(row1)
-        layout.addView(Space(this).apply { minimumHeight = 12 })
-        val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val btns2 = listOf(
-            "🔍 بحث" to { showSearch() },
-            "⭐ مفضلة" to { showBookmarks() },
-            "⚙️ إعدادات" to { showSettings() }
-        )
-        btns2.forEach { (label, action) ->
-            row2.addView(Button(this).apply {
-                text = label; textSize = 16f; setPadding(16, 16, 16, 16)
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                setOnClickListener { backStack.add { showMainMenu() }; action() }
-            })
-        }
-        layout.addView(row2)
+        continueCard.addView(TextView(this).apply {
+            text = "آخر موضع قراءة"
+            textSize = 14f
+            setTextColor(Color.parseColor("#888888"))
+        })
+        continueCard.addView(TextView(this).apply {
+            text = "${surahName(ls)} — آية $la"
+            textSize = 22f
+            setPadding(0, dp(4), 0, dp(2))
+            setTextColor(Color.parseColor(textColor))
+        })
+        continueCard.addView(TextView(this).apply {
+            text = "صفحة $lastPage · الجزء ${MushafMap.juzOf(ls, la)}"
+            textSize = 15f
+            setPadding(0, 0, 0, dp(8))
+            setTextColor(Color.parseColor(accentColor))
+        })
+        continueCard.addView(bigButton("متابعة القراءة") { jumpToAyah(ls, la, { showHome() }) })
+        layout.addView(continueCard)
+        layout.addView(View(this).apply { layoutParams = LinearLayout.LayoutParams(1, dp(16)) })
+
+        layout.addView(buttonRow("قائمة السور" to { backStack.add { showHome() }; showSurahList() },
+            "البحث في القرآن" to { backStack.add { showHome() }; showSearch() }))
+        layout.addView(buttonRow("الأجزاء (30 جزءاً)" to { showJuzPicker() },
+            "الانتقال إلى صفحة" to { showPagePicker() }))
+        layout.addView(buttonRow("المفضلة" to { backStack.add { showHome() }; showFavorites() },
+            "الإعدادات" to { backStack.add { showHome() }; showSettings() }))
+
+        layout.addView(TextView(this).apply {
+            text = "المصحف بالرسم العثماني — ترقيم الصفحات وفق طبعة المدينة المنورة (604 صفحات)"
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setPadding(0, dp(24), 0, 0)
+            setTextColor(Color.parseColor("#999999"))
+        })
         setContentView(makeScroll(layout))
     }
 
-    private fun showSurahList() {
-        val surahs = loadSurahs(dbFile)
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(16, 16, 16, 16)
-            setBackgroundColor(android.graphics.Color.parseColor(bgColor))
+    // ---------- surah list ----------
+
+    private fun showSurahList(backTo: () -> Unit = { showHome() }) {
+        val layout = baseLayout()
+        layout.addView(headerTitle("سور القرآن الكريم"))
+
+        val filterInput = EditText(this).apply {
+            hint = "ابحث باسم السورة..."
+            textSize = 17f
+            setTextColor(Color.parseColor(textColor))
         }
-        container.addView(TextView(this).apply {
-            text = "السور (114)"
-            textSize = 24f
-            setPadding(0, 0, 0, 12)
-            setTextColor(android.graphics.Color.parseColor(accentColor))
-        })
-        // Horizontal grid of surah cards
-        val grid = GridLayout(this).apply {
-            columnCount = 3
-            setPadding(0, 0, 0, 0)
-        }
-        surahs.forEach { s ->
-            val card = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(12, 12, 12, 12)
-                setBackgroundColor(android.graphics.Color.parseColor(if (nightMode) "#2A2A3E" else "#FFFFFF"))
-                layoutParams = GridLayout.LayoutParams().apply {
-                    width = 0
-                    columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
-                    setMargins(4, 4, 4, 4)
+        layout.addView(filterInput)
+        val listContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        layout.addView(listContainer)
+
+        fun render(filter: String) {
+            listContainer.removeAllViews()
+            val q = normalize(filter.trim())
+            for (s in surahs) {
+                if (q.isNotEmpty() && !normalize(s.name).contains(q)) continue
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    setPadding(dp(10), dp(10), dp(10), dp(10))
+                    setBackgroundColor(Color.parseColor(cardColorHex))
+                    gravity = Gravity.CENTER_VERTICAL
                 }
-            }
-            card.addView(TextView(this).apply {
-                text = s.name
-                textSize = 16f
-                gravity = Gravity.CENTER
-                setTextColor(android.graphics.Color.parseColor(accentColor))
-            })
-            card.addView(TextView(this).apply {
-                text = "${s.id} · ${s.ayahCount} آية"
-                textSize = 12f
-                gravity = Gravity.CENTER
-                setTextColor(android.graphics.Color.parseColor("#888888"))
-            })
-            card.setOnClickListener {
-                backStack.add { showSurahList() }
-                prefs.edit().putInt("last_surah", s.id).apply()
-                showSurah(s.id)
-            }
-            grid.addView(card)
-        }
-        container.addView(grid)
-        val back = Button(this).apply { text = "رجوع"; setOnClickListener { showMainMenu() } }
-        container.addView(back)
-        val sv = ScrollView(this)
-        sv.addView(container)
-        sv.setBackgroundColor(android.graphics.Color.parseColor(bgColor))
-        setContentView(sv)
-    }
-
-    private fun showSurah(surahId: Int) {
-        val surahs = loadSurahs(dbFile)
-        val surah = surahs.firstOrNull { it.id == surahId } ?: return
-        val ayahs = loadAyahs(dbFile, surahId)
-
-        val sv = ScrollView(this)
-        val layout = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(24, 24, 24, 24)
-            setBackgroundColor(android.graphics.Color.parseColor(bgColor))
-        }
-
-        layout.addView(TextView(this).apply {
-            text = surah.name
-            textSize = 32f
-            gravity = Gravity.CENTER
-            setPadding(0, 0, 0, 8)
-            setTextColor(android.graphics.Color.parseColor(accentColor))
-        })
-        layout.addView(TextView(this).apply {
-            text = "سورة ${surah.id} · ${surah.ayahCount} آية"
-            textSize = 14f
-            gravity = Gravity.CENTER
-            setPadding(0, 0, 0, 16)
-            setTextColor(android.graphics.Color.parseColor("#888888"))
-        })
-
-        val nav = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        nav.addView(Button(this).apply { text = "◀ سورة"; setOnClickListener { val p = surahId - 1; if (p >= 1) { prefs.edit().putInt("last_surah", p).apply(); showSurah(p) } } })
-        nav.addView(Button(this).apply { text = "◀ آية"; setOnClickListener {
-            val cur = prefs.getInt("last_ayah_$surahId", 1)
-            val prev = (cur - 1).coerceAtLeast(1)
-            prefs.edit().putInt("last_ayah_$surahId", prev).apply()
-            Toast.makeText(this@MainActivity, "آية $prev", Toast.LENGTH_SHORT).show()
-        } })
-        nav.addView(Button(this).apply { text = "آية ▶"; setOnClickListener {
-            val ayahs = loadAyahs(dbFile, surahId)
-            val cur = prefs.getInt("last_ayah_$surahId", 1)
-            val next = (cur + 1).coerceAtMost(ayahs.size)
-            prefs.edit().putInt("last_ayah_$surahId", next).apply()
-            Toast.makeText(this@MainActivity, "آية $next", Toast.LENGTH_SHORT).show()
-        } })
-        nav.addView(Button(this).apply { text = "سورة ▶"; setOnClickListener { val n = surahId + 1; if (n <= 114) { prefs.edit().putInt("last_surah", n).apply(); showSurah(n) } } })
-        layout.addView(nav)
-        val controls = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        controls.addView(Button(this).apply { text = "◀ السابق"; setOnClickListener { val prev = surahId - 1; if (prev >= 1) { prefs.edit().putInt("last_surah", prev).apply(); showSurah(prev) } } })
-        controls.addView(Button(this).apply { text = "التالي ▶"; setOnClickListener { val next = surahId + 1; if (next <= 114) { prefs.edit().putInt("last_surah", next).apply(); showSurah(next) } } })
-        controls.addView(Button(this).apply { text = "أكبر"; setOnClickListener { fontSize += 2f; prefs.edit().putFloat("font_size", fontSize).apply(); showSurah(surahId) } })
-        controls.addView(Button(this).apply { text = "أصغر"; setOnClickListener { fontSize = maxOf(14f, fontSize - 2f); prefs.edit().putFloat("font_size", fontSize).apply(); showSurah(surahId) } })
-        controls.addView(Button(this).apply { text = if (nightMode) "☀️" else "🌙"; setOnClickListener { nightMode = !nightMode; prefs.edit().putBoolean("night_mode", nightMode).apply(); updateColors(); showSurah(surahId) } })
-        layout.addView(controls)
-
-        ayahs.forEach { a ->
-            val card = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(16, 12, 16, 12)
-                setBackgroundColor(android.graphics.Color.parseColor(if (nightMode) "#2A2A3E" else "#FFFFFF"))
                 val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-                lp.setMargins(0, 4, 0, 4)
-                layoutParams = lp
+                lp.setMargins(0, 0, 0, dp(6))
+                row.layoutParams = lp
+                val badge = TextView(this).apply {
+                    text = s.id.toString()
+                    textSize = 16f
+                    gravity = Gravity.CENTER
+                    setTextColor(Color.WHITE)
+                    setBackgroundColor(Color.parseColor(accentColor))
+                    val sz = dp(44)
+                    layoutParams = LinearLayout.LayoutParams(sz, sz)
+                }
+                row.addView(badge)
+                val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), 0, 0, 0) }
+                texts.addView(TextView(this).apply {
+                    text = s.name
+                    textSize = 21f
+                    setTextColor(Color.parseColor(textColor))
+                })
+                texts.addView(TextView(this).apply {
+                    text = "${s.ayahCount} آية · ${if (MushafMap.isMakki(s.id)) "مكية" else "مدنية"}"
+                    textSize = 14f
+                    setTextColor(Color.parseColor("#888888"))
+                })
+                row.addView(texts)
+                row.setOnClickListener { jumpToAyah(s.id, 1, backTo) }
+                listContainer.addView(row)
             }
-            card.addView(TextView(this).apply {
-                text = "${a.text} ﴿${a.number}﴾"
-                textSize = fontSize
-                setPadding(0, 4, 0, 4)
-                setTextColor(android.graphics.Color.parseColor(textColor))
-                setOnClickListener {
-                    prefs.edit().putInt("last_surah", surahId).putInt("last_ayah_$surahId", a.number).apply()
-                    Toast.makeText(this@MainActivity, "${surah.name} — آية ${a.number}", Toast.LENGTH_SHORT).show()
-                }
-            })
-            layout.addView(card)
-        }
-        sv.addView(layout)
-        setContentView(sv)
-    }
-
-    private fun showSearch() {
-        val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32, 32, 32, 32); setBackgroundColor(android.graphics.Color.parseColor(bgColor)) }
-        val input = EditText(this).apply { hint = "ابحث: كلمة، سورة، أو رقم (مثال: 2:255)" }
-        layout.addView(input)
-        val filterRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val filterAll = Button(this).apply { text = "الكل" }
-        val filterText = Button(this).apply { text = "نص" }
-        val filterSurah = Button(this).apply { text = "سورة" }
-        filterRow.addView(filterAll); filterRow.addView(filterText); filterRow.addView(filterSurah)
-        layout.addView(filterRow)
-        val btn = Button(this).apply { text = "بحث" }
-        layout.addView(btn)
-        val results = TextView(this).apply { textSize = 16f; setTextColor(android.graphics.Color.parseColor(textColor)) }
-        layout.addView(results)
-        var filterMode = "all"
-        filterAll.setOnClickListener { filterMode = "all"; Toast.makeText(this, "الكل", Toast.LENGTH_SHORT).show() }
-        filterText.setOnClickListener { filterMode = "text"; Toast.makeText(this, "نص", Toast.LENGTH_SHORT).show() }
-        filterSurah.setOnClickListener { filterMode = "surah"; Toast.makeText(this, "سورة", Toast.LENGTH_SHORT).show() }
-        btn.setOnClickListener {
-            val q = input.text.toString().trim()
-            if (q.isEmpty()) return@setOnClickListener
-            val surahs = loadSurahs(dbFile)
-            val db = android.database.sqlite.SQLiteDatabase.openDatabase(dbFile.path, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY)
-            val sb = StringBuilder()
-            var count = 0
-            // Check if query is "surah:ayah" format
-            val colonMatch = Regex("^(\\d+):(\\d+)$").find(q)
-            if (colonMatch != null) {
-                val sid = colonMatch.groupValues[1].toIntOrNull()
-                val an = colonMatch.groupValues[2].toIntOrNull()
-                if (sid != null && an != null) {
-                    val cursor = db.rawQuery("SELECT text FROM ayahs WHERE surah_id=? AND ayah_number=?", arrayOf(sid.toString(), an.toString()))
-                    if (cursor.moveToFirst()) {
-                        val surahName = surahs.firstOrNull { it.id == sid }?.name ?: ""
-                        sb.append("$surahName — آية $an:\n${cursor.getString(0)}\n\n")
-                        count = 1
-                    }
-                    cursor.close()
-                }
-            } else {
-                // Surah name search
-                if (filterMode == "all" || filterMode == "surah") {
-                    val matchingSurahs = surahs.filter { it.name.contains(q) || it.name.replace(Regex("[ًٌٍَُِّْٰ]"), "").contains(q.replace(Regex("[ًٌٍَُِّْٰ]"), "")) }
-                    matchingSurahs.forEach { s ->
-                        sb.append("${s.id}. ${s.name} (${s.ayahCount} آية)\n")
-                        count++
-                    }
-                    if (matchingSurahs.isNotEmpty() && filterMode == "surah") {
-                        // skip text search
-                    } else if (filterMode == "all") {
-                        // continue to text search below
-                    }
-                }
-                // Text search
-                if (filterMode == "all" || filterMode == "text") {
-                    val normalizedQ = q.replace(Regex("[ًٌٍَُِّْٰ]"), "")
-                    val cursor = db.rawQuery("SELECT surah_id, ayah_number, text FROM ayahs", null)
-                    while (cursor.moveToNext()) {
-                        val sid = cursor.getInt(0); val an = cursor.getInt(1); val text = cursor.getString(2)
-                        val normalizedText = text.replace(Regex("[ًٌٍَُِّْٰ]"), "")
-                        if (normalizedText.contains(normalizedQ)) {
-                            val surahName = surahs.firstOrNull { it.id == sid }?.name ?: ""
-                            sb.append("$surahName — آية $an:\n$text\n\n")
-                            count++
-                            if (count >= 50) break
-                        }
-                    }
-                    cursor.close()
-                }
-            }
-            db.close()
-            results.text = if (count == 0) "لا نتائج" else "نتائج ($count):\n\n$sb"
-        }
-        val back = Button(this).apply { text = "رجوع"; setOnClickListener { showMainMenu() } }
-        layout.addView(back)
-        setContentView(makeScroll(layout))
-    }
-
-    private fun showBookmarks() {
-        val bookmarks = prefs.getStringSet("bookmarks", emptySet()) ?: emptySet()
-        val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32, 32, 32, 32); setBackgroundColor(android.graphics.Color.parseColor(bgColor)) }
-        layout.addView(TextView(this).apply { text = "المفضلة (${bookmarks.size})"; textSize = 24f; setTextColor(android.graphics.Color.parseColor(textColor)) })
-        if (bookmarks.isEmpty()) {
-            layout.addView(TextView(this).apply { text = "لا توجد آيات محفوظة"; setTextColor(android.graphics.Color.parseColor(textColor)) })
-        } else {
-            bookmarks.sorted().forEach { key ->
-                val parts = key.split(":")
-                val sid = parts.getOrNull(0)?.toIntOrNull() ?: return@forEach
-                val an = parts.getOrNull(1)?.toIntOrNull() ?: return@forEach
-                val surahName = loadSurahs(dbFile).firstOrNull { it.id == sid }?.name ?: ""
-                val ayahText = loadAyahs(dbFile, sid).firstOrNull { it.number == an }?.text ?: ""
-                layout.addView(TextView(this).apply {
-                    text = "$surahName — آية $an:\n$ayahText"; textSize = 18f; setPadding(0, 8, 0, 8); setTextColor(android.graphics.Color.parseColor(textColor))
-                    setOnClickListener { showSurah(sid) }
+            if (listContainer.childCount == 0) {
+                listContainer.addView(TextView(this).apply {
+                    text = "لا نتائج مطابقة"
+                    textSize = 17f
+                    gravity = Gravity.CENTER
+                    setPadding(0, dp(24), 0, 0)
+                    setTextColor(Color.parseColor(textColor))
                 })
             }
         }
-        val back = Button(this).apply { text = "رجوع"; setOnClickListener { showMainMenu() } }
-        layout.addView(back)
+        render("")
+        filterInput.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: Editable?) { render(s?.toString() ?: "") }
+        })
         setContentView(makeScroll(layout))
     }
 
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
+    // ---------- mushaf reader ----------
+
+    private fun showReader(page: Int) {
+        val root = FrameLayout(this).apply { setBackgroundColor(Color.parseColor(bgColor)) }
+
+        pager = ViewPager2(this).apply {
+            id = View.generateViewId()
+            orientation = ViewPager2.ORIENTATION_HORIZONTAL
+            offscreenPageLimit = 1
+            adapter = PageAdapter()
+        }
+        var downX = 0f; var downY = 0f; var downT = 0L
+        pager.setOnTouchListener { _, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { downX = e.rawX; downY = e.rawY; downT = System.currentTimeMillis() }
+                MotionEvent.ACTION_UP -> {
+                    val dx = Math.abs(e.rawX - downX); val dy = Math.abs(e.rawY - downY)
+                    if (dx < 24 && dy < 24 && System.currentTimeMillis() - downT < 350) toggleChrome()
+                }
+            }
+            false
+        }
+        pager.registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
+            override fun onPageSelected(position: Int) {
+                currentPage = position + 1
+                updateReaderChrome()
+                savePositionForPage(currentPage)
+                if (chromeVisible) scheduleHide()
+            }
+        })
+        root.addView(pager, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+
+        readerToolbar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            setBackgroundColor(Color.parseColor(if (nightMode) "#E623263A" else "#E61B5E20"))
+        }
+        fun toolBtn(text: String, onClick: () -> Unit): Button = Button(this).apply {
+            this.text = text
+            textSize = 16f
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.TRANSPARENT)
+            setOnClickListener { onClick() }
+            layoutParams = LinearLayout.LayoutParams(dp(56), dp(48))
+        }
+        readerToolbar.addView(toolBtn("رجوع") { onBackPressed() })
+        readerTitle = TextView(this).apply {
+            textSize = 18f
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        readerToolbar.addView(readerTitle, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        readerFavBtn = toolBtn("☆") { toggleFavoriteAtPageStart() }
+        readerToolbar.addView(readerFavBtn)
+        readerToolbar.addView(toolBtn("تنقّل") { showNavDialog() })
+        root.addView(readerToolbar, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { gravity = Gravity.TOP })
+
+        readerBottom = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            setBackgroundColor(Color.parseColor(if (nightMode) "#E623263A" else "#E61B5E20"))
+        }
+        val prevBtn = Button(this).apply {
+            text = "السابق"
+            textSize = 16f
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.TRANSPARENT)
+            setOnClickListener { if (currentPage > 1) pager.setCurrentItem(currentPage - 2, true) }
+        }
+        readerInfo = TextView(this).apply {
+            textSize = 16f
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+        }
+        val nextBtn = Button(this).apply {
+            text = "التالي"
+            textSize = 16f
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.TRANSPARENT)
+            setOnClickListener { if (currentPage < MushafMap.PAGE_COUNT) pager.setCurrentItem(currentPage, true) }
+        }
+        readerBottom.addView(prevBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        readerBottom.addView(readerInfo, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 2f))
+        readerBottom.addView(nextBtn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        root.addView(readerBottom, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { gravity = Gravity.BOTTOM })
+
+        setContentView(root)
+        currentPage = page.coerceIn(1, MushafMap.PAGE_COUNT)
+        pager.setCurrentItem(currentPage - 1, false)
+        chromeVisible = true
+        updateReaderChrome()
+        savePositionForPage(currentPage)
+        scheduleHide()
     }
 
+    private fun updateReaderChrome() {
+        if (!::readerTitle.isInitialized) return
+        val (fs, fa) = MushafMap.pageStart(currentPage)
+        val lastIdx = MushafMap.pageLastGlobalIndex(currentPage)
+        val (ls, _) = MushafMap.surahAyahOf(lastIdx)
+        readerTitle.text = if (ls == fs) surahName(fs) else "${surahName(fs)} — ${surahName(ls)}"
+        val juz = MushafMap.juzOf(fs, fa)
+        readerInfo.text = "صفحة $currentPage / ${MushafMap.PAGE_COUNT} · الجزء $juz"
+        val key = "$fs:$fa"
+        readerFavBtn.text = if (bookmarks().contains(key)) "⭐" else "☆"
+    }
+
+    private fun scheduleHide() {
+        if (!prefs.getBoolean("auto_hide", true)) return
+        hideRunnable?.let { readerToolbar.removeCallbacks(it) }
+        val r = Runnable { if (chromeVisible) toggleChrome() }
+        hideRunnable = r
+        readerToolbar.postDelayed(r, 3500)
+    }
+
+    private fun toggleChrome() {
+        chromeVisible = !chromeVisible
+        animateChrome()
+        if (chromeVisible) scheduleHide() else hideRunnable?.let { readerToolbar.removeCallbacks(it) }
+    }
+
+    private fun animateChrome() {
+        val views = listOf(readerToolbar, readerBottom)
+        for (v in views) {
+            v.animate().cancel()
+            if (chromeVisible) {
+                v.visibility = View.VISIBLE
+                v.animate().alpha(1f).translationY(0f).setDuration(250).start()
+            } else {
+                val dy = if (v == readerToolbar) -v.height.toFloat() else v.height.toFloat()
+                v.animate().alpha(0f).translationY(dy).setDuration(250)
+                    .withEndAction { if (!chromeVisible) v.visibility = View.GONE }.start()
+            }
+        }
+    }
+
+    private inner class PageAdapter : RecyclerView.Adapter<PageAdapter.PageHolder>() {
+
+        inner class PageHolder(view: View) : RecyclerView.ViewHolder(view)
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): PageHolder {
+            // ViewPager2 requires MATCH_PARENT pages (see crash fix in v7.2 follow-up).
+            val frame = FrameLayout(parent.context).apply {
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            }
+            val scroll = android.widget.ScrollView(parent.context)
+            val body = TextView(parent.context).apply {
+                setPadding(dp(20), dp(64), dp(20), dp(64))
+                gravity = Gravity.START or Gravity.TOP
+                includeFontPadding = false
+            }
+            scroll.addView(body, ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            frame.addView(scroll, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            val holder = PageHolder(frame)
+            holder.itemView.tag = intArrayOf(scroll.id, body.id)
+            // keep direct refs via tag-less approach: store in holder views by traversal in bind
+            return holder
+        }
+
+        override fun onBindViewHolder(holder: PageHolder, position: Int) {
+            val page = position + 1
+            val data = pageData(page)
+            val frame = holder.itemView as FrameLayout
+            val scroll = frame.getChildAt(0) as android.widget.ScrollView
+            val body = scroll.getChildAt(0) as TextView
+
+            val builder = SpannableStringBuilder(data.body)
+            val hl = pendingHighlight
+            if (hl != null) {
+                val seg = data.segs.firstOrNull { it.surah == hl.first && it.ayah == hl.second }
+                if (seg != null) {
+                    builder.setSpan(BackgroundColorSpan(Color.parseColor("#FFE082")), seg.start, seg.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                }
+            }
+            body.setBackgroundColor(Color.parseColor(bgColor))
+            body.setTextColor(Color.parseColor(textColor))
+            body.textSize = fontSize
+            body.text = builder
+            scroll.scrollTo(0, 0)
+            if (hl != null) {
+                val seg = data.segs.firstOrNull { it.surah == hl.first && it.ayah == hl.second }
+                if (seg != null) {
+                    body.post {
+                        try {
+                            val line = body.layout.getLineForOffset(seg.start)
+                            scroll.scrollTo(0, body.layout.getLineTop(line) - dp(70))
+                        } catch (_: Exception) {}
+                    }
+                }
+            }
+        }
+
+        override fun getItemCount(): Int = MushafMap.PAGE_COUNT
+    }
+
+    private fun pageData(page: Int): PageData {
+        pageDataCache[page]?.let { return it }
+        val firstIdx = MushafMap.pageFirstGlobalIndex(page)
+        val lastIdx = MushafMap.pageLastGlobalIndex(page)
+        val (fs, fa) = MushafMap.surahAyahOf(firstIdx)
+        val bismillah = ayahText(1, 1)
+        val names = LinkedHashSet<String>()
+        val sb = StringBuilder()
+        val segs = mutableListOf<Seg>()
+        for (idx in firstIdx..lastIdx) {
+            val (s, a) = MushafMap.surahAyahOf(idx)
+            names.add(surahName(s))
+            if (a == 1 && s != fs) {
+                sb.append("\nسورة ${surahName(s)}\n")
+                if (s != 9) sb.append(bismillah).append("\n")
+            }
+            if (sb.isNotEmpty() && !sb.endsWith("\n")) sb.append(" ")
+            val start = sb.length
+            sb.append(ayahText(s, a)).append(" ﴿").append(a).append("﴾")
+            segs.add(Seg(s, a, start, sb.length))
+        }
+        val headerNames = names.joinToString("، ")
+        val data = PageData(headerNames, sb.toString(), segs)
+        pageDataCache[page] = data
+        return data
+    }
+
+    // ---------- navigation ----------
+
+    private fun jumpToAyah(surah: Int, ayah: Int, backTo: () -> Unit = { showHome() }, highlight: Boolean = true) {
+        if (surah !in 1..114) { Toast.makeText(this, "رقم السورة غير صحيح", Toast.LENGTH_SHORT).show(); return }
+        val count = surahs.firstOrNull { it.id == surah }?.ayahCount ?: 0
+        if (ayah !in 1..count) { Toast.makeText(this, "رقم الآية غير صحيح", Toast.LENGTH_SHORT).show(); return }
+        pendingHighlight = if (highlight) Pair(surah, ayah) else null
+        val page = MushafMap.pageOf(surah, ayah)
+        if (readerActive()) {
+            pager.setCurrentItem(page - 1, true)
+            currentPage = page
+            updateReaderChrome()
+            savePositionForPage(page)
+        } else {
+            backStack.add(backTo)
+            showReader(page)
+        }
+    }
+
+    private fun jumpToPage(page: Int, backTo: () -> Unit = { showHome() }) {
+        if (page !in 1..MushafMap.PAGE_COUNT) { Toast.makeText(this, "رقم الصفحة بين 1 و ${MushafMap.PAGE_COUNT}", Toast.LENGTH_SHORT).show(); return }
+        pendingHighlight = null
+        if (readerActive()) {
+            pager.setCurrentItem(page - 1, true)
+            currentPage = page
+            updateReaderChrome()
+            savePositionForPage(page)
+        } else {
+            backStack.add(backTo)
+            showReader(page)
+        }
+    }
+
+    private fun showNavDialog() {
+        val items = arrayOf("الانتقال إلى سورة", "الانتقال إلى جزء", "الانتقال إلى صفحة", "الانتقال إلى آية", "الإعدادات")
+        AlertDialog.Builder(this)
+            .setTitle("تنقّل")
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> { backStack.add { showReader(currentPage) }; showSurahList { showReader(currentPage) } }
+                    1 -> showJuzPicker()
+                    2 -> showPagePicker()
+                    3 -> showAyahPicker()
+                    4 -> { backStack.add { showReader(currentPage) }; showSettings() }
+                }
+            }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
+    private fun showJuzPicker() {
+        val items = (1..30).map { j ->
+            val (s, a) = MushafMap.juzStart(j)
+            "الجزء $j — ${surahName(s)} آية $a"
+        }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("اختر الجزء")
+            .setItems(items) { dialog, which ->
+                dialog.dismiss()
+                val (s, a) = MushafMap.juzStart(which + 1)
+                jumpToAyah(s, a, { showHome() }, highlight = false)
+            }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
+    private fun showPagePicker() {
+        val input = EditText(this).apply {
+            hint = "رقم الصفحة (1 - ${MushafMap.PAGE_COUNT})"
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            setSingleLine(true)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("الانتقال إلى صفحة")
+            .setView(input)
+            .setPositiveButton("انتقل") { _, _ ->
+                val p = input.text.toString().toIntOrNull()
+                if (p == null) Toast.makeText(this, "أدخل رقم صفحة صحيحاً", Toast.LENGTH_SHORT).show()
+                else jumpToPage(p)
+            }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
+    private fun showAyahPicker() {
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(24), dp(8), dp(24), dp(8))
+        }
+        val sInput = EditText(this).apply { hint = "رقم السورة (1-114)"; inputType = android.text.InputType.TYPE_CLASS_NUMBER; setSingleLine(true) }
+        val aInput = EditText(this).apply { hint = "رقم الآية"; inputType = android.text.InputType.TYPE_CLASS_NUMBER; setSingleLine(true) }
+        layout.addView(sInput); layout.addView(aInput)
+        AlertDialog.Builder(this)
+            .setTitle("الانتقال إلى آية")
+            .setView(layout)
+            .setPositiveButton("انتقل") { _, _ ->
+                val s = sInput.text.toString().toIntOrNull() ?: -1
+                val a = aInput.text.toString().toIntOrNull() ?: -1
+                jumpToAyah(s, a)
+            }
+            .setNegativeButton("إلغاء", null)
+            .show()
+    }
+
+    // ---------- favorites ----------
+
+    private fun toggleFavoriteAtPageStart() {
+        val (s, a) = MushafMap.pageStart(currentPage)
+        val key = "$s:$a"
+        val set = bookmarks()
+        if (set.contains(key)) {
+            set.remove(key)
+            Toast.makeText(this, "أُزيلت من المفضلة", Toast.LENGTH_SHORT).show()
+        } else {
+            set.add(key)
+            Toast.makeText(this, "حُفظ الموضع في المفضلة", Toast.LENGTH_SHORT).show()
+        }
+        saveBookmarks(set)
+        updateReaderChrome()
+    }
+
+    private fun showFavorites() {
+        val layout = baseLayout()
+        layout.addView(headerTitle("المفضلة"))
+        val entries = bookmarks().mapNotNull { key ->
+            val p = key.split(":")
+            if (p.size == 2) {
+                val s = p[0].toIntOrNull(); val a = p[1].toIntOrNull()
+                if (s != null && a != null) Pair(s, a) else null
+            } else null
+        }.sortedWith(compareBy({ it.first }, { it.second }))
+
+        if (entries.isEmpty()) {
+            layout.addView(TextView(this).apply {
+                text = "لا توجد عناصر محفوظة بعد.\nافتح المصحف واضغط ☆ لحفظ موضع القراءة."
+                textSize = 18f
+                gravity = Gravity.CENTER
+                setPadding(0, dp(32), 0, 0)
+                setTextColor(Color.parseColor(textColor))
+            })
+        } else {
+            for ((s, a) in entries) {
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                    setBackgroundColor(Color.parseColor(cardColorHex))
+                }
+                val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                lp.setMargins(0, 0, 0, dp(6))
+                row.layoutParams = lp
+                val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                texts.addView(TextView(this).apply {
+                    text = "${surahName(s)} — آية $a"
+                    textSize = 19f
+                    setTextColor(Color.parseColor(textColor))
+                })
+                texts.addView(TextView(this).apply {
+                    text = "صفحة ${MushafMap.pageOf(s, a)} · الجزء ${MushafMap.juzOf(s, a)}"
+                    textSize = 14f
+                    setTextColor(Color.parseColor("#888888"))
+                })
+                row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                row.addView(Button(this).apply {
+                    text = "حذف"
+                    setOnClickListener {
+                        val set = bookmarks(); set.remove("$s:$a"); saveBookmarks(set); showFavorites()
+                    }
+                })
+                row.setOnClickListener { jumpToAyah(s, a, { showFavorites() }) }
+                layout.addView(row)
+            }
+        }
+        layout.addView(bigButton("رجوع") { onBackPressed() })
+        setContentView(makeScroll(layout))
+    }
+
+    // ---------- search ----------
+
+    private fun showSearch() {
+        val layout = baseLayout()
+        layout.addView(headerTitle("البحث في القرآن"))
+        val input = EditText(this).apply {
+            hint = "ابحث: كلمة، أو سورة، أو مرجع مثل 2:255"
+            textSize = 18f
+            setTextColor(Color.parseColor(textColor))
+        }
+        layout.addView(input)
+        val results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        layout.addView(bigButton("بحث") {
+            doSearch(input.text.toString().trim(), results)
+        })
+        layout.addView(results)
+        layout.addView(bigButton("رجوع") { onBackPressed() })
+        setContentView(makeScroll(layout))
+    }
+
+    private fun resultRow(title: String, sub: String, onClick: () -> Unit): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            setBackgroundColor(Color.parseColor(cardColorHex))
+            setOnClickListener { onClick() }
+        }
+        val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        lp.setMargins(0, 0, 0, dp(6))
+        row.layoutParams = lp
+        row.addView(TextView(this).apply { text = title; textSize = 18f; setTextColor(Color.parseColor(textColor)) })
+        if (sub.isNotEmpty()) row.addView(TextView(this).apply { text = sub; textSize = 15f; setTextColor(Color.parseColor("#777777")) })
+        return row
+    }
+
+    private fun doSearch(q0: String, container: LinearLayout) {
+        container.removeAllViews()
+        if (q0.isEmpty()) return
+        val ref = Regex("^(\\d+)\\s*[:：]\\s*(\\d+)$").find(q0)
+        if (ref != null) {
+            val s = ref.groupValues[1].toInt(); val a = ref.groupValues[2].toInt()
+            container.addView(resultRow("${surahName(s)} — آية $a", ayahText(s, a).take(120)) { jumpToAyah(s, a, { showSearch() }) })
+            return
+        }
+        val q = normalize(q0)
+        var added = 0
+        for (s in surahs) {
+            if (normalize(s.name).contains(q)) {
+                container.addView(resultRow("سورة ${s.name}", "${s.ayahCount} آية · ${if (MushafMap.isMakki(s.id)) "مكية" else "مدنية"}") { jumpToAyah(s.id, 1, { showSearch() }, highlight = false) })
+                added++
+                if (added >= 10) break
+            }
+        }
+        var ayahHits = 0
+        for (e in searchIndex) {
+            if (ayahHits >= 60) break
+            if (e.normText.contains(q)) {
+                val sn = surahName(e.surah)
+                val txt = ayahText(e.surah, e.ayah)
+                container.addView(resultRow("$sn — آية ${e.ayah}", txt.take(120)) { jumpToAyah(e.surah, e.ayah, { showSearch() }) })
+                ayahHits++
+            }
+        }
+        if (added == 0 && ayahHits == 0) {
+            container.addView(TextView(this).apply {
+                text = "لا نتائج لبحثك"
+                textSize = 17f
+                gravity = Gravity.CENTER
+                setPadding(0, dp(20), 0, 0)
+                setTextColor(Color.parseColor(textColor))
+            })
+        }
+    }
+
+    // ---------- settings ----------
+
     private fun showSettings() {
-        val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32, 32, 32, 32); setBackgroundColor(android.graphics.Color.parseColor(bgColor)) }
-        layout.addView(TextView(this).apply { text = "الإعدادات"; textSize = 24f; setTextColor(android.graphics.Color.parseColor(textColor)) })
-        layout.addView(Button(this).apply { text = "حجم الخط: ${fontSize.toInt()}"; setOnClickListener { fontSize += 2f; if (fontSize > 36f) fontSize = 16f; prefs.edit().putFloat("font_size", fontSize).apply(); showSettings() } })
-        layout.addView(Button(this).apply { text = "الوضع: ${if (nightMode) "ليلي" else "نهاري"}"; setOnClickListener { nightMode = !nightMode; prefs.edit().putBoolean("night_mode", nightMode).apply(); updateColors(); showSettings() } })
-        layout.addView(Button(this).apply { text = "إشعار آية يومية: ${if (prefs.getBoolean("daily_notif", false)) "مفعّل" else "معطّل"}"; setOnClickListener {
+        val layout = baseLayout()
+        layout.addView(headerTitle("الإعدادات"))
+        layout.addView(bigButton("حجم الخط: ${fontSize.toInt()}") {
+            fontSize += 2f; if (fontSize > 36f) fontSize = 16f
+            prefs.edit().putFloat("font_size", fontSize).apply()
+            showSettings()
+        })
+        layout.addView(bigButton("الوضع: ${if (nightMode) "ليلي" else "نهاري"}") {
+            nightMode = !nightMode
+            prefs.edit().putBoolean("night_mode", nightMode).apply()
+            updateColors(); showSettings()
+        })
+        layout.addView(bigButton("إخفاء الشريط تلقائياً: ${if (prefs.getBoolean("auto_hide", true)) "مفعّل" else "معطّل"}") {
+            val v = !prefs.getBoolean("auto_hide", true)
+            prefs.edit().putBoolean("auto_hide", v).apply()
+            showSettings()
+        })
+        layout.addView(bigButton("إشعار آية يومية: ${if (prefs.getBoolean("daily_notif", false)) "مفعّل" else "معطّل"}") {
             val enabled = !prefs.getBoolean("daily_notif", false)
             prefs.edit().putBoolean("daily_notif", enabled).apply()
             if (enabled) QuranVerseReceiver.schedule(this@MainActivity) else QuranVerseReceiver.cancel(this@MainActivity)
             showSettings()
-        } })
-        layout.addView(Button(this).apply { text = "رجوع"; setOnClickListener { showMainMenu() } })
+        })
+        layout.addView(TextView(this).apply {
+            text = "نص القرآن الكريم بالرسم العثماني: مشروع تنزيل (Tanzil) — CC BY 3.0\nترقيم الصفحات والأجزاء وفق طبعة المدينة المنورة (604 صفحات، 30 جزءاً)."
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setPadding(dp(8), dp(28), dp(8), dp(8))
+            setTextColor(Color.parseColor("#999999"))
+        })
+        layout.addView(bigButton("رجوع") { onBackPressed() })
         setContentView(makeScroll(layout))
     }
 }
 
 data class Surah(val id: Int, val name: String, val ayahCount: Int)
 data class Ayah(val number: Int, val text: String)
-
-fun loadSurahs(dbFile: File): List<Surah> {
-    val db = android.database.sqlite.SQLiteDatabase.openDatabase(dbFile.path, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY)
-    val cursor = db.rawQuery("SELECT id, name, ayah_count FROM surahs ORDER BY id", null)
-    val list = mutableListOf<Surah>()
-    while (cursor.moveToNext()) list.add(Surah(cursor.getInt(0), cursor.getString(1), cursor.getInt(2)))
-    cursor.close(); db.close(); return list
-}
-
-fun loadAyahs(dbFile: File, surahId: Int): List<Ayah> {
-    val db = android.database.sqlite.SQLiteDatabase.openDatabase(dbFile.path, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY)
-    val cursor = db.rawQuery("SELECT ayah_number, text FROM ayahs WHERE surah_id=? ORDER BY ayah_number", arrayOf(surahId.toString()))
-    val list = mutableListOf<Ayah>()
-    while (cursor.moveToNext()) list.add(Ayah(cursor.getInt(0), cursor.getString(1)))
-    cursor.close(); db.close(); return list
-}
