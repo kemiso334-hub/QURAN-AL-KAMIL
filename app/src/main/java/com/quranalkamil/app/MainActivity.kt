@@ -29,6 +29,18 @@ class MainActivity : AppCompatActivity() {
     private var textColor = "#1A1A1A"
     private var accentColor = "#1B5E20"
     private var cardColorHex = "#FFFFFF"
+    // Parsed color ints (parsed once in updateColors, not on every bind)
+    private var bgColorInt = 0
+    private var textColorInt = 0
+    private var accentColorInt = 0
+    private var cardColorInt = 0
+    private val highlightColorInt = android.graphics.Color.parseColor("#FFE082")
+    private val DB_ASSET_VER = 1
+    // Surah names indexed by (id-1) for O(1) lookup (built at load)
+    private var surahNames: List<String> = emptyList()
+    // Precompiled normalize patterns (were recompiled for all 6236 verses)
+    private val diacriticsRegex = Regex("[\u0640\u064B-\u06ED]")
+    private val alefRegex = Regex("[إأآ]")
     private val backStack = mutableListOf<() -> Unit>()
 
     // Quran data loaded once into memory (no repeated DB opens).
@@ -47,7 +59,10 @@ class MainActivity : AppCompatActivity() {
     private var pendingHighlight: Pair<Int, Int>? = null
     private var chromeVisible = true
     private var hideRunnable: Runnable? = null
-    private val pageDataCache = mutableMapOf<Int, PageData>()
+    // Bounded LRU page cache (was unbounded: all 604 pages retained)
+    private val pageDataCache = object : LinkedHashMap<Int, PageData>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, PageData>?): Boolean = size > 60
+    }
 
     private data class SearchEntry(val surah: Int, val ayah: Int, val normText: String)
     private data class Seg(val surah: Int, val ayah: Int, val start: Int, val end: Int)
@@ -59,14 +74,40 @@ class MainActivity : AppCompatActivity() {
         fontSize = prefs.getFloat("font_size", 26f)
         nightMode = prefs.getBoolean("night_mode", false)
         updateColors()
+        // Load off the UI thread: show a plain loading screen first so the
+        // first frame is instant (6236 verses + normalization used to block
+        // onCreate). Db copy is atomic (temp file + rename) and versioned,
+        // so an interrupted copy can never leave a corrupt db behind and an
+        // updated asset db replaces the old one exactly once.
         val dbFile = File(filesDir, "quran.db")
-        if (!dbFile.exists()) {
-            assets.open("quran.db").use { input ->
-                dbFile.outputStream().use { output -> input.copyTo(output) }
-            }
+        val loading = TextView(this).apply {
+            text = "جارٍ تحميل المصحف..."
+            textSize = 20f
+            gravity = android.view.Gravity.CENTER
+            setTextColor(textColorInt)
+            setBackgroundColor(bgColorInt)
         }
-        loadAllQuran(dbFile)
-        showHome()
+        setContentView(loading)
+        Thread {
+            try {
+                val dbVer = prefs.getInt("db_asset_ver", 0)
+                if (dbVer != DB_ASSET_VER || !dbFile.exists()) {
+                    val tmp = File(filesDir, "quran.db.tmp")
+                    assets.open("quran.db").use { input ->
+                        tmp.outputStream().use { output -> input.copyTo(output) }
+                    }
+                    if (dbFile.exists()) dbFile.delete()
+                    tmp.renameTo(dbFile)
+                    prefs.edit().putInt("db_asset_ver", DB_ASSET_VER).apply()
+                }
+            } catch (ignored: Exception) {}
+            loadAllQuran(dbFile)
+            // Warm MushafMap lazy CSV parsing on this background thread
+            try { MushafMap.pageOf(1, 1); MushafMap.juzOf(1, 1) } catch (ignored: Exception) {}
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) showHome()
+            }
+        }.start()
     }
 
     override fun onBackPressed() {
@@ -92,6 +133,7 @@ class MainActivity : AppCompatActivity() {
             while (c.moveToNext()) surahList.add(Surah(c.getInt(0), c.getString(1), c.getInt(2)))
         }
         surahs = surahList
+        surahNames = surahList.map { it.name }
         ayahsBySurah.clear()
         searchIndex.clear()
         db.rawQuery("SELECT surah_id, ayah_number, text FROM ayahs ORDER BY surah_id, ayah_number", null).use { c ->
@@ -106,11 +148,15 @@ class MainActivity : AppCompatActivity() {
 
     private fun ayahText(surah: Int, ayah: Int): String = ayahsBySurah[surah]?.getOrNull(ayah - 1)?.text ?: ""
 
-    private fun surahName(surah: Int): String = surahs.firstOrNull { it.id == surah }?.name ?: "سورة $surah"
+    private fun surahName(surah: Int): String {
+        val idx = surah - 1
+        if (idx in surahNames.indices && surahs.getOrNull(idx)?.id == surah) return surahNames[idx]
+        return surahs.firstOrNull { it.id == surah }?.name ?: "سورة $surah"
+    }
 
     private fun normalize(s: String): String {
-        var r = s.replace(Regex("[\u0640\u064B-\u06ED]"), "")
-        r = r.replace(Regex("[إأآ]"), "ا").replace("ى", "ي").replace("ؤ", "و").replace("ئ", "ي").replace("ة", "ه")
+        var r = s.replace(diacriticsRegex, "")
+        r = r.replace(alefRegex, "ا").replace("ى", "ي").replace("ؤ", "و").replace("ئ", "ي").replace("ة", "ه")
         return r
     }
 
@@ -122,6 +168,10 @@ class MainActivity : AppCompatActivity() {
         } else {
             bgColor = "#F5F0E8"; textColor = "#1A1A1A"; accentColor = "#1B5E20"; cardColorHex = "#FFFFFF"
         }
+        bgColorInt = android.graphics.Color.parseColor(bgColor)
+        textColorInt = android.graphics.Color.parseColor(textColor)
+        accentColorInt = android.graphics.Color.parseColor(accentColor)
+        cardColorInt = android.graphics.Color.parseColor(cardColorHex)
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
@@ -336,7 +386,7 @@ class MainActivity : AppCompatActivity() {
         pager = ViewPager2(this).apply {
             id = View.generateViewId()
             orientation = ViewPager2.ORIENTATION_HORIZONTAL
-            offscreenPageLimit = 1
+            offscreenPageLimit = 2
             adapter = PageAdapter()
         }
         pager.registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
@@ -527,11 +577,11 @@ class MainActivity : AppCompatActivity() {
             if (hl != null) {
                 val seg = data.segs.firstOrNull { it.surah == hl.first && it.ayah == hl.second }
                 if (seg != null) {
-                    builder.setSpan(BackgroundColorSpan(Color.parseColor("#FFE082")), seg.start, seg.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    builder.setSpan(BackgroundColorSpan(highlightColorInt), seg.start, seg.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 }
             }
-            body.setBackgroundColor(Color.parseColor(bgColor))
-            body.setTextColor(Color.parseColor(textColor))
+            body.setBackgroundColor(bgColorInt)
+            body.setTextColor(textColorInt)
             body.textSize = fontSize
             body.text = builder
             scroll.scrollTo(0, 0)
