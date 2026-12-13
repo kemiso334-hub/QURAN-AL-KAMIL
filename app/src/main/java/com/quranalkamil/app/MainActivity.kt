@@ -44,9 +44,15 @@ class MainActivity : AppCompatActivity() {
     private val backStack = mutableListOf<() -> Unit>()
 
     // Quran data loaded once into memory (no repeated DB opens).
+    // Staged startup: surahs first (home shows in well under a second),
+    // verses next in the background, search index lazily on first search.
     private var surahs: List<Surah> = emptyList()
-    private val ayahsBySurah = mutableMapOf<Int, List<Ayah>>()
-    private val searchIndex = mutableListOf<SearchEntry>()
+    @Volatile private var ayahsBySurah: Map<Int, List<Ayah>> = emptyMap()
+    @Volatile private var searchIndex: List<SearchEntry> = emptyList()
+    @Volatile private var ayahsLoaded = false
+    @Volatile private var searchIndexBuilt = false
+    private val searchIndexLock = Any()
+    private var readerWaitRetries = 0
 
     // Reader state.
     private lateinit var pager: ViewPager2
@@ -101,12 +107,15 @@ class MainActivity : AppCompatActivity() {
                     prefs.edit().putInt("db_asset_ver", DB_ASSET_VER).apply()
                 }
             } catch (ignored: Exception) {}
-            loadAllQuran(dbFile)
-            // Warm MushafMap lazy CSV parsing on this background thread
-            try { MushafMap.pageOf(1, 1); MushafMap.juzOf(1, 1) } catch (ignored: Exception) {}
+            loadSurahs(dbFile)
             runOnUiThread {
                 if (!isFinishing && !isDestroyed) showHome()
             }
+            // Verses load right after, still off the UI thread; the reader
+            // waits briefly for this flag if tapped immediately.
+            loadAyahs(dbFile)
+            // Warm MushafMap lazy CSV parsing on this background thread
+            try { MushafMap.pageOf(1, 1); MushafMap.juzOf(1, 1) } catch (ignored: Exception) {}
         }.start()
     }
 
@@ -126,24 +135,54 @@ class MainActivity : AppCompatActivity() {
 
     // ---------- data ----------
 
-    private fun loadAllQuran(dbFile: File) {
+    // Stage 1 (fast, ~114 rows): enough to show the home screen.
+    private fun loadSurahs(dbFile: File) {
         val db = android.database.sqlite.SQLiteDatabase.openDatabase(dbFile.path, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY)
         val surahList = mutableListOf<Surah>()
         db.rawQuery("SELECT id, name, ayah_count FROM surahs ORDER BY id", null).use { c ->
             while (c.moveToNext()) surahList.add(Surah(c.getInt(0), c.getString(1), c.getInt(2)))
         }
+        db.close()
         surahs = surahList
         surahNames = surahList.map { it.name }
-        ayahsBySurah.clear()
-        searchIndex.clear()
+    }
+
+    // Stage 2: raw verses only (no normalization = the slow part).
+    // Builds into a local map and publishes it atomically.
+    private fun loadAyahs(dbFile: File) {
+        val db = android.database.sqlite.SQLiteDatabase.openDatabase(dbFile.path, null, android.database.sqlite.SQLiteDatabase.OPEN_READONLY)
+        val local = mutableMapOf<Int, MutableList<Ayah>>()
         db.rawQuery("SELECT surah_id, ayah_number, text FROM ayahs ORDER BY surah_id, ayah_number", null).use { c ->
             while (c.moveToNext()) {
                 val sid = c.getInt(0); val an = c.getInt(1); val txt = c.getString(2)
-                ayahsBySurah.getOrPut(sid) { mutableListOf() }.let { (it as MutableList<Ayah>).add(Ayah(an, txt)) }
-                searchIndex.add(SearchEntry(sid, an, normalize(txt)))
+                local.getOrPut(sid) { mutableListOf() }.add(Ayah(an, txt))
             }
         }
         db.close()
+        ayahsBySurah = local
+        ayahsLoaded = true
+    }
+
+    // Search normalization is deferred to first search (background thread),
+    // so startup never pays for 6236 normalize() passes.
+    private fun buildSearchIndex() {
+        if (searchIndexBuilt) return
+        synchronized(searchIndexLock) {
+            if (searchIndexBuilt) return
+            var waited = 0
+            while (!ayahsLoaded && waited < 200) {
+                try { Thread.sleep(10) } catch (ignored: Exception) {}
+                waited++
+            }
+            val built = ArrayList<SearchEntry>(6236)
+            val all = ayahsBySurah
+            for (s in surahs) {
+                val list = all[s.id] ?: continue
+                for (a in list) built.add(SearchEntry(s.id, a.number, normalize(a.text)))
+            }
+            searchIndex = built
+            searchIndexBuilt = true
+        }
     }
 
     private fun ayahText(surah: Int, ayah: Int): String = ayahsBySurah[surah]?.getOrNull(ayah - 1)?.text ?: ""
@@ -378,6 +417,23 @@ class MainActivity : AppCompatActivity() {
     // ---------- mushaf reader ----------
 
     private fun showReader(page: Int) {
+        if (!ayahsLoaded) {
+            // Verses still loading on the background thread (normally
+            // well under a second); retry shortly instead of showing
+            // empty pages, with a hard cap against a broken db.
+            if (readerWaitRetries < 60) {
+                readerWaitRetries++
+                window.decorView.postDelayed({
+                    if (!isFinishing && !isDestroyed) showReader(page)
+                }, 50)
+                return
+            }
+            readerWaitRetries = 0
+            Toast.makeText(this, "تعذر تحميل بيانات المصحف، أعد فتح التطبيق", Toast.LENGTH_LONG).show()
+            showHome()
+            return
+        }
+        readerWaitRetries = 0
         val root = FrameLayout(this).apply {
             // Backdrop visible in the margins around the framed page.
             setBackgroundColor(Color.parseColor(if (nightMode) "#0B0D14" else "#E9E0C8"))
@@ -847,6 +903,20 @@ class MainActivity : AppCompatActivity() {
         if (ref != null) {
             val s = ref.groupValues[1].toInt(); val a = ref.groupValues[2].toInt()
             container.addView(resultRow("${surahName(s)} — آية $a", ayahText(s, a).take(120)) { jumpToAyah(s, a, { showSearch() }) })
+            return
+        }
+        if (!searchIndexBuilt) {
+            container.addView(TextView(this).apply {
+                text = "جارٍ تجهيز فهرس البحث..."
+                textSize = 16f
+                gravity = Gravity.CENTER
+                setPadding(0, dp(16), 0, dp(16))
+                setTextColor(Color.parseColor(textColor))
+            })
+            Thread {
+                buildSearchIndex()
+                runOnUiThread { doSearch(q0, container) }
+            }.start()
             return
         }
         val q = normalize(q0)

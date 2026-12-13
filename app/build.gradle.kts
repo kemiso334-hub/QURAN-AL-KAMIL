@@ -10,8 +10,8 @@ android {
         applicationId = "com.quranalkamil.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 12
-        versionName = "8.2"
+        versionCode = 13
+        versionName = "8.3"
     }
     buildTypes {
         release {
