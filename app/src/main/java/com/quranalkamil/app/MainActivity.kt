@@ -3,6 +3,9 @@ package com.quranalkamil.app
 import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
+import android.content.res.ColorStateList
 import android.os.Bundle
 import android.text.Editable
 import android.text.SpannableStringBuilder
@@ -34,7 +37,10 @@ class MainActivity : AppCompatActivity() {
     private var textColorInt = 0
     private var accentColorInt = 0
     private var cardColorInt = 0
-    private val highlightColorInt = android.graphics.Color.parseColor("#FFE082")
+    private var borderColorInt = 0
+    private var mutedColorInt = 0
+    private var buttonColorInt = 0
+    private val highlightColorInt = android.graphics.Color.parseColor("#BFE6CE")
     private val DB_ASSET_VER = 1
     // Surah names indexed by (id-1) for O(1) lookup (built at load)
     private var surahNames: List<String> = emptyList()
@@ -202,16 +208,39 @@ class MainActivity : AppCompatActivity() {
     // ---------- theme / helpers ----------
 
     private fun updateColors() {
+        // لوحة أخضر/أبيض: فاتح (نعناعي فاتح + زمردي) وليلي (أخضر غامق جداً)
         if (nightMode) {
-            bgColor = "#171926"; textColor = "#EDE6D6"; accentColor = "#8BC34A"; cardColorHex = "#23263A"
+            bgColor = "#0C1A13"; textColor = "#E9F4EC"; accentColor = "#63CE8F"; cardColorHex = "#142A1E"
+            borderColorInt = android.graphics.Color.parseColor("#20513A")
+            mutedColorInt = android.graphics.Color.parseColor("#9DB8A6")
+            buttonColorInt = android.graphics.Color.parseColor("#15663F")
         } else {
-            bgColor = "#F5F0E8"; textColor = "#1A1A1A"; accentColor = "#1B5E20"; cardColorHex = "#FFFFFF"
+            bgColor = "#F3F8F4"; textColor = "#14231B"; accentColor = "#0B6B44"; cardColorHex = "#FFFFFF"
+            borderColorInt = android.graphics.Color.parseColor("#D8EADD")
+            mutedColorInt = android.graphics.Color.parseColor("#64796B")
+            buttonColorInt = android.graphics.Color.parseColor("#0B6B44")
         }
         bgColorInt = android.graphics.Color.parseColor(bgColor)
         textColorInt = android.graphics.Color.parseColor(textColor)
         accentColorInt = android.graphics.Color.parseColor(accentColor)
         cardColorInt = android.graphics.Color.parseColor(cardColorHex)
     }
+
+    // ---------- خلفيات مرئية (تنسيق فقط) ----------
+
+    private fun roundedBg(fill: Int, stroke: Int, radiusDp: Int): GradientDrawable {
+        val d = GradientDrawable()
+        d.shape = GradientDrawable.RECTANGLE
+        d.cornerRadius = dp(radiusDp).toFloat()
+        d.setColor(fill)
+        if (stroke != 0) d.setStroke(dp(1), stroke)
+        return d
+    }
+
+    private fun cardBg(): GradientDrawable = roundedBg(cardColorInt, borderColorInt, 16)
+
+    private fun rippleButtonBg(): RippleDrawable =
+        RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), roundedBg(buttonColorInt, 0, 16), null)
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
 
@@ -223,7 +252,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun baseLayout(): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
-        setPadding(dp(24), dp(24), dp(24), dp(24))
+        setPadding(dp(20), dp(24), dp(20), dp(24))
         setBackgroundColor(Color.parseColor(bgColor))
     }
 
@@ -238,10 +267,16 @@ class MainActivity : AppCompatActivity() {
 
     private fun bigButton(text: String, onClick: () -> Unit): Button = Button(this).apply {
         this.text = text
-        textSize = 18f
-        setPadding(dp(8), dp(10), dp(8), dp(10))
-        setTextColor(Color.parseColor(textColor))
+        textSize = 17f
+        isAllCaps = false
+        setPadding(dp(14), dp(13), dp(14), dp(13))
+        setTextColor(Color.WHITE)
+        background = rippleButtonBg()
         setOnClickListener { onClick() }
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            setMargins(0, dp(4), 0, dp(4))
+        }
     }
 
     private fun buttonRow(a: Pair<String, () -> Unit>, b: Pair<String, () -> Unit>): LinearLayout {
@@ -293,7 +328,7 @@ class MainActivity : AppCompatActivity() {
             textSize = 13f
             gravity = Gravity.CENTER
             setPadding(0, 0, 0, dp(20))
-            setTextColor(Color.parseColor("#888888"))
+            setTextColor(mutedColorInt)
         })
 
         val (ls, la) = lastPosition()
@@ -301,12 +336,12 @@ class MainActivity : AppCompatActivity() {
         val continueCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(16), dp(20), dp(16))
-            setBackgroundColor(Color.parseColor(cardColorHex))
+            background = cardBg()
         }
         continueCard.addView(TextView(this).apply {
             text = "آخر موضع قراءة"
             textSize = 14f
-            setTextColor(Color.parseColor("#888888"))
+            setTextColor(mutedColorInt)
         })
         continueCard.addView(TextView(this).apply {
             text = "${surahName(ls)} — آية $la"
@@ -330,13 +365,14 @@ class MainActivity : AppCompatActivity() {
             "الانتقال إلى صفحة" to { showPagePicker() }))
         layout.addView(buttonRow("المفضلة" to { backStack.add { showHome() }; showFavorites() },
             "الإعدادات" to { backStack.add { showHome() }; showSettings() }))
+        layout.addView(bigButton("حول التطبيق") { backStack.add { showHome() }; showAbout() })
 
         layout.addView(TextView(this).apply {
             text = "المصحف بالرسم العثماني — ترقيم الصفحات وفق طبعة المدينة المنورة (604 صفحات)"
             textSize = 13f
             gravity = Gravity.CENTER
             setPadding(0, dp(24), 0, 0)
-            setTextColor(Color.parseColor("#999999"))
+            setTextColor(mutedColorInt)
         })
         setContentView(makeScroll(layout))
     }
@@ -351,6 +387,8 @@ class MainActivity : AppCompatActivity() {
             hint = "ابحث باسم السورة..."
             textSize = 17f
             setTextColor(Color.parseColor(textColor))
+            background = roundedBg(cardColorInt, borderColorInt, 12)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
         }
         layout.addView(filterInput)
         val listContainer = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -364,7 +402,7 @@ class MainActivity : AppCompatActivity() {
                 val row = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     setPadding(dp(10), dp(10), dp(10), dp(10))
-                    setBackgroundColor(Color.parseColor(cardColorHex))
+                    background = cardBg()
                     gravity = Gravity.CENTER_VERTICAL
                 }
                 val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
@@ -375,7 +413,10 @@ class MainActivity : AppCompatActivity() {
                     textSize = 16f
                     gravity = Gravity.CENTER
                     setTextColor(Color.WHITE)
-                    setBackgroundColor(Color.parseColor(accentColor))
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(accentColorInt)
+                    }
                     val sz = dp(44)
                     layoutParams = LinearLayout.LayoutParams(sz, sz)
                 }
@@ -389,7 +430,7 @@ class MainActivity : AppCompatActivity() {
                 texts.addView(TextView(this).apply {
                     text = "${s.ayahCount} آية · ${if (MushafMap.isMakki(s.id)) "مكية" else "مدنية"}"
                     textSize = 14f
-                    setTextColor(Color.parseColor("#888888"))
+                    setTextColor(mutedColorInt)
                 })
                 row.addView(texts)
                 row.setOnClickListener { jumpToAyah(s.id, 1, backTo) }
@@ -436,7 +477,7 @@ class MainActivity : AppCompatActivity() {
         readerWaitRetries = 0
         val root = FrameLayout(this).apply {
             // Backdrop visible in the margins around the framed page.
-            setBackgroundColor(Color.parseColor(if (nightMode) "#0B0D14" else "#E9E0C8"))
+            setBackgroundColor(if (nightMode) Color.parseColor("#0C1A13") else Color.parseColor("#E2F0E7"))
         }
 
         pager = ViewPager2(this).apply {
@@ -464,7 +505,7 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(8), dp(8), dp(8), dp(8))
-            setBackgroundColor(Color.parseColor(if (nightMode) "#E623263A" else "#E61B5E20"))
+            setBackgroundColor(Color.parseColor(if (nightMode) "#E6142A1E" else "#E60B6B44"))
         }
         fun toolBtn(text: String, onClick: () -> Unit): Button = Button(this).apply {
             this.text = text
@@ -493,7 +534,7 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(8), dp(6), dp(8), dp(6))
-            setBackgroundColor(Color.parseColor(if (nightMode) "#E623263A" else "#E61B5E20"))
+            setBackgroundColor(Color.parseColor(if (nightMode) "#E6142A1E" else "#E60B6B44"))
         }
         val prevBtn = Button(this).apply {
             text = "السابق"
@@ -586,8 +627,8 @@ class MainActivity : AppCompatActivity() {
                 val gd = android.graphics.drawable.GradientDrawable().apply {
                     shape = android.graphics.drawable.GradientDrawable.RECTANGLE
                     cornerRadius = dp(16).toFloat()
-                    setColor(Color.parseColor(bgColor))
-                    setStroke(dp(2), Color.parseColor(if (nightMode) "#4E5D49" else "#B9975B"))
+                    setColor(cardColorInt)
+                    setStroke(dp(2), borderColorInt)
                 }
                 background = gd
                 clipToOutline = true
@@ -830,7 +871,7 @@ class MainActivity : AppCompatActivity() {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
                     setPadding(dp(12), dp(10), dp(12), dp(10))
-                    setBackgroundColor(Color.parseColor(cardColorHex))
+                    background = cardBg()
                 }
                 val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
                 lp.setMargins(0, 0, 0, dp(6))
@@ -844,7 +885,7 @@ class MainActivity : AppCompatActivity() {
                 texts.addView(TextView(this).apply {
                     text = "صفحة ${MushafMap.pageOf(s, a)} · الجزء ${MushafMap.juzOf(s, a)}"
                     textSize = 14f
-                    setTextColor(Color.parseColor("#888888"))
+                    setTextColor(mutedColorInt)
                 })
                 row.addView(texts, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
                 row.addView(Button(this).apply {
@@ -870,6 +911,8 @@ class MainActivity : AppCompatActivity() {
             hint = "ابحث: كلمة، أو سورة، أو مرجع مثل 2:255"
             textSize = 18f
             setTextColor(Color.parseColor(textColor))
+            background = roundedBg(cardColorInt, borderColorInt, 12)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
         }
         layout.addView(input)
         val results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -885,14 +928,14 @@ class MainActivity : AppCompatActivity() {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), dp(10), dp(14), dp(10))
-            setBackgroundColor(Color.parseColor(cardColorHex))
+            background = cardBg()
             setOnClickListener { onClick() }
         }
         val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         lp.setMargins(0, 0, 0, dp(6))
         row.layoutParams = lp
         row.addView(TextView(this).apply { text = title; textSize = 18f; setTextColor(Color.parseColor(textColor)) })
-        if (sub.isNotEmpty()) row.addView(TextView(this).apply { text = sub; textSize = 15f; setTextColor(Color.parseColor("#777777")) })
+        if (sub.isNotEmpty()) row.addView(TextView(this).apply { text = sub; textSize = 15f; setTextColor(mutedColorInt) })
         return row
     }
 
@@ -949,6 +992,79 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // ---------- about ----------
+
+    private fun showAbout() {
+        val layout = baseLayout()
+        layout.addView(headerTitle("حول التطبيق"))
+
+        layout.addView(TextView(this).apply {
+            text = "📖"
+            textSize = 54f
+            gravity = Gravity.CENTER
+            setPadding(0, dp(8), 0, dp(4))
+        })
+        layout.addView(TextView(this).apply {
+            text = "القرآن الكريم الكامل"
+            textSize = 24f
+            gravity = Gravity.CENTER
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            setTextColor(Color.parseColor(accentColor))
+            setPadding(0, 0, 0, dp(4))
+        })
+        val versionText = try {
+            val pi = packageManager.getPackageInfo(packageName, 0)
+            "الإصدار ${pi.versionName} (رمز البناء ${pi.longVersionCode})"
+        } catch (e: Exception) {
+            ""
+        }
+        layout.addView(TextView(this).apply {
+            text = versionText
+            textSize = 15f
+            gravity = Gravity.CENTER
+            setTextColor(mutedColorInt)
+            setPadding(0, 0, 0, dp(20))
+        })
+
+        fun infoCard(title: String, body: String) {
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(18), dp(14), dp(18), dp(14))
+                background = cardBg()
+            }
+            val lp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            lp.setMargins(0, 0, 0, dp(12))
+            card.layoutParams = lp
+            card.addView(TextView(this).apply {
+                text = title
+                textSize = 18f
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                setTextColor(Color.parseColor(accentColor))
+                setPadding(0, 0, 0, dp(6))
+            })
+            card.addView(TextView(this).apply {
+                text = body
+                textSize = 16f
+                setTextColor(Color.parseColor(textColor))
+            })
+            layout.addView(card)
+        }
+
+        infoCard("نبذة عن التطبيق",
+            "تطبيق مصحف كامل بالرسم العثماني وفق طبعة المدينة المنورة (604 صفحات، 30 جزءاً)، " +
+            "مع قائمة سور وأجزاء ومنتقي صفحات وآيات، وبحث فوري في النص بالرسم الإملائي، " +
+            "ومفضلة لمواضع القراءة، ووضع ليلي، وتحكم بحجم الخط، وإشعار آية يومية.")
+        infoCard("مصدر النص",
+            "نص القرآن الكريم بالرسم العثماني: مشروع تنزيل (Tanzil) — CC BY 3.0.\n" +
+            "ترقيم الصفحات والأجزاء وفق طبعة المدينة المنورة.")
+        infoCard("ملاحظة",
+            "تطبيق مستقل لقراءة القرآن الكريم وحفظ مواضع القراءة، ويحتفظ بإعداداتك ومواضعك على جهازك.")
+
+        layout.addView(bigButton("رجوع") { onBackPressed() })
+        setContentView(makeScroll(layout))
+    }
+
     // ---------- settings ----------
 
     private fun showSettings() {
@@ -975,12 +1091,13 @@ class MainActivity : AppCompatActivity() {
             if (enabled) QuranVerseReceiver.schedule(this@MainActivity) else QuranVerseReceiver.cancel(this@MainActivity)
             showSettings()
         })
+        layout.addView(bigButton("حول التطبيق") { backStack.add { showSettings() }; showAbout() })
         layout.addView(TextView(this).apply {
             text = "نص القرآن الكريم بالرسم العثماني: مشروع تنزيل (Tanzil) — CC BY 3.0\nترقيم الصفحات والأجزاء وفق طبعة المدينة المنورة (604 صفحات، 30 جزءاً)."
             textSize = 13f
             gravity = Gravity.CENTER
             setPadding(dp(8), dp(28), dp(8), dp(8))
-            setTextColor(Color.parseColor("#999999"))
+            setTextColor(mutedColorInt)
         })
         layout.addView(bigButton("رجوع") { onBackPressed() })
         setContentView(makeScroll(layout))

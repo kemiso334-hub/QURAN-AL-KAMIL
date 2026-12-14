@@ -1,4 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="icon_bg">#1B5E20</color>
+    <color name="icon_bg">#0B6B44</color>
+    <color name="app_bg">#F3F8F4</color>
+    <color name="app_surface">#FFFFFF</color>
+    <color name="app_primary">#0B6B44</color>
+    <color name="app_primary_dark">#064E32</color>
+    <color name="app_text">#14231B</color>
+    <color name="app_muted">#64796B</color>
+    <color name="app_border">#D8EADD</color>
 </resources>
