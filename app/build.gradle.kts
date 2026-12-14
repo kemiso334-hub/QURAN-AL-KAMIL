@@ -13,8 +13,21 @@ android {
         versionCode = 14
         versionName = "8.4"
     }
+    signingConfigs {
+        create("release") {
+            val ksPath = System.getenv("QURAN_RELEASE_KEYSTORE")
+                ?: "${System.getProperty("user.home")}/.android/release-keys/quran/quran-release.p12"
+            if (file(ksPath).exists()) {
+                storeFile = file(ksPath)
+                storePassword = System.getenv("QURAN_RELEASE_STORE_PASSWORD") ?: ""
+                keyAlias = System.getenv("QURAN_RELEASE_KEY_ALIAS") ?: "quran-release"
+                keyPassword = System.getenv("QURAN_RELEASE_STORE_PASSWORD") ?: ""
+            }
+        }
+    }
     buildTypes {
         release {
+            signingConfig = signingConfigs.getByName("release")
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
